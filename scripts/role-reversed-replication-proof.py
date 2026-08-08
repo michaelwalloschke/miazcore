@@ -213,10 +213,12 @@ def wait_for(predicate: Any, deadline_ns: int, message: str, *, absolute: bool =
 def review(label: str) -> None:
     if os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER") == "1": return
     if not sys.stdin.isatty(): raise ProofFailure(f"{label} requires an interactive reviewer")
-    timeout = int(os.environ.get("MIAZCORE_ROLE_PROOF_REVIEW_TIMEOUT_SECONDS", "120"))
+    timeout = int(os.environ.get("MIAZCORE_ROLE_PROOF_REVIEW_TIMEOUT_SECONDS", "600"))
     if timeout < 1: raise ProofFailure("manual review timeout is invalid")
     print(f"{label}: inspect the two Diagnostic World windows, type PASS to continue within {timeout}s: ", end="", flush=True)
-    if not select.select([sys.stdin], [], [], timeout)[0] or sys.stdin.readline().strip() != "PASS":
+    if not select.select([sys.stdin], [], [], timeout)[0]:
+        raise ProofFailure(f"{label} timed out")
+    if sys.stdin.readline().strip() != "PASS":
         raise ProofFailure(f"{label} rejected")
 
 
