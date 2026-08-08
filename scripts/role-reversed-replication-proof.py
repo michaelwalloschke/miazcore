@@ -92,12 +92,14 @@ def read_sidecar(path: Path, profile: str, attempt_id: str) -> dict[str, Any]:
     sidecar = strict_object(value, {"schema", "attempt_id", "profile", "guid", "entry_anchor", "movement_ready", "events", "terminal"}, "sidecar")
     if sidecar["schema"] != "miazcore.shared-host-replication-sidecar.v1" or sidecar["attempt_id"] != attempt_id or sidecar["profile"] != profile:
         raise ProofFailure("sidecar identity drift")
-    if not isinstance(sidecar["guid"], str) or not re.fullmatch(r"[0-9a-f]{16}", sidecar["guid"]):
+    if sidecar["guid"] is not None and (not isinstance(sidecar["guid"], str) or not re.fullmatch(r"[0-9a-f]{16}", sidecar["guid"])):
         raise ProofFailure("invalid sidecar guid")
     if sidecar["entry_anchor"] is not None:
         valid_pose(sidecar["entry_anchor"])
     if not isinstance(sidecar["movement_ready"], bool) or not isinstance(sidecar["events"], list):
         raise ProofFailure("malformed sidecar state")
+    if sidecar["movement_ready"] and (not isinstance(sidecar["guid"], str) or sidecar["entry_anchor"] is None):
+        raise ProofFailure("MovementReady sidecar lacks identity")
     terminal = strict_object(sidecar["terminal"], {"state", "failure_category", "acknowledged_revision", "command_result", "projection_snap_acknowledged"}, "terminal")
     if terminal["state"] not in {"active", "offline", "failed"} or terminal["command_result"] not in COMMANDS | {None}:
         raise ProofFailure("invalid sidecar terminal")
