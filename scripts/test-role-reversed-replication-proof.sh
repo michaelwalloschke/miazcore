@@ -4,7 +4,9 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 proof="$root/scripts/role-reversed-replication-proof.py"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/miazcore-role-proof.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+# Successful retained attempts are intentionally read-only; make only this
+# disposable test fixture writable again before its existing cleanup removes it.
+trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 
 fail() { echo "role-reversed proof behavior test failed: $*" >&2; exit 1; }
 
@@ -43,7 +45,9 @@ def sidecar(events, rev=None, command=None, offline=False, snap=False):
  return {'schema':'miazcore.shared-host-replication-sidecar.v1','attempt_id':attempt,'profile':profile,'guid':guid,'entry_anchor':pose,'movement_ready':True,'events':events,'terminal':{'state':'offline' if offline else 'active','failure_category':None,'acknowledged_revision':rev,'command_result':command,'projection_snap_acknowledged':snap}}
 events=[{'sequence':1,'kind':'remote-created','remote':{'guid':peer_guid,'realm_observed_pose':pose,'fault_category':None},'submitted':None}]
 def write(value):
- temp=directory/'.sidecar.tmp'; temp.write_text(json.dumps(value)); os.replace(temp,directory/'sidecar.json')
+ temp=directory/f'.sidecar.{os.getpid()}.tmp'; temp.write_text(json.dumps(value)); os.replace(temp,directory/'sidecar.json')
+def write_other(path, value):
+ temp=path.with_name(f'.sidecar.{os.getpid()}.tmp'); temp.write_text(json.dumps(value)); os.replace(temp,path)
 write(sidecar(events))
 revision=0
 while True:
@@ -59,13 +63,13 @@ while True:
    if other.exists(): break
    time.sleep(.005)
   if os.environ.get('FAKE_DELAY_FIRST'): time.sleep(float(os.environ['FAKE_DELAY_FIRST']))
-  value=json.loads(other.read_text()); first=dict(pose); first['east']+=1; value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-updated','remote':{'guid':guid,'realm_observed_pose':first,'fault_category':None},'submitted':None}); pathlib.Path(other).write_text(json.dumps(value))
+  value=json.loads(other.read_text()); first=dict(pose); first['east']+=1; value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-updated','remote':{'guid':guid,'realm_observed_pose':first,'fault_category':None},'submitted':None}); write_other(other,value)
   stopped=dict(pose); stopped['east']+=3
   events.append({'sequence':len(events)+1,'kind':'movement-submitted','remote':None,'submitted':{'pose':stopped,'stopped':True}})
   acknowledged=revision + (1 if os.environ.get('FAKE_BAD_ACK') == '1' else 0)
   write(sidecar(events,acknowledged,kind))
   if os.environ.get('FAKE_DELAY_TERMINAL'): time.sleep(float(os.environ['FAKE_DELAY_TERMINAL']))
-  value=json.loads(other.read_text()); value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-updated','remote':{'guid':guid,'realm_observed_pose':stopped if os.environ.get('FAKE_SEMANTIC_MISMATCH') != '1' else pose,'fault_category':None},'submitted':None}); pathlib.Path(other).write_text(json.dumps(value))
+  value=json.loads(other.read_text()); value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-updated','remote':{'guid':guid,'realm_observed_pose':stopped if os.environ.get('FAKE_SEMANTIC_MISMATCH') != '1' else pose,'fault_category':None},'submitted':None}); write_other(other,value)
  elif kind=='show-projection-snap': write(sidecar(events,revision,kind,snap=True))
  elif kind=='request-clean-shutdown':
   write(sidecar(events,revision,kind,offline=True))
@@ -73,7 +77,7 @@ while True:
   for _ in range(200):
    if other.exists(): break
    time.sleep(.005)
-  value=json.loads(other.read_text()); value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-removed','remote':{'guid':guid,'realm_observed_pose':None,'fault_category':None},'submitted':None}); pathlib.Path(other).write_text(json.dumps(value))
+  value=json.loads(other.read_text()); value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-removed','remote':{'guid':guid,'realm_observed_pose':None,'fault_category':None},'submitted':None}); write_other(other,value)
   break
  else: write(sidecar(events,revision,kind))
 PY

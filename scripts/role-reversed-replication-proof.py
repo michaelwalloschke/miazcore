@@ -47,6 +47,7 @@ def sha256(path: Path) -> str:
 
 
 def run(command: list[str], *, phase: str, env: dict[str, str] | None = None) -> None:
+    print(f"[role-proof] {phase}", flush=True)
     try:
         subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.CalledProcessError) as error:
@@ -229,7 +230,10 @@ def wait_ack(attempt: Attempt, profile: str, revision: int, command: str, deadli
 
 def validate_ready(attempt: Attempt) -> tuple[dict[str, Any], dict[str, Any]]:
     def ready() -> tuple[dict[str, Any], dict[str, Any]] | None:
-        a, b = (read_sidecar(attempt.sidecar(profile), profile, attempt.attempt_id) for profile in PROFILES)
+        a_path, b_path = (attempt.sidecar(profile) for profile in PROFILES)
+        if not a_path.is_file() or not b_path.is_file(): return None
+        a = read_sidecar(a_path, "pair-a", attempt.attempt_id)
+        b = read_sidecar(b_path, "pair-b", attempt.attempt_id)
         if not a["movement_ready"] or not b["movement_ready"] or a["entry_anchor"] is None or b["entry_anchor"] is None: return None
         if a["guid"] == b["guid"] or a["entry_anchor"]["map_id"] != b["entry_anchor"]["map_id"]: raise ProofFailure("Pair readiness identity or map mismatch")
         validate_remote_lifecycle(a, b["guid"])
@@ -280,6 +284,7 @@ def reap(attempt: Attempt) -> bool:
 def recovery(attempt: Attempt) -> bool:
     if not attempt.mutated or attempt.recovered: return True
     attempt.recovered = True
+    print("[role-proof] recovery reset and health", flush=True)
     try:
         run([os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "reset-state", "--yes"], phase="recovery reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
         run([os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "health"], phase="recovery health")
@@ -334,6 +339,7 @@ def main() -> int:
     attempt = Attempt(ROOT, attempt_id, candidate, runtime, attempt_dir)
     success = False
     try:
+        print(f"[role-proof] attempt {attempt_id}", flush=True)
         (lock / "owner").write_text(f"script=scripts/role-reversed-replication-proof.py\npid={os.getpid()}\nrun={attempt_id}\n")
         (attempt_dir / "candidate_sha").write_text(candidate + "\n")
         version_record = versions(candidate)
@@ -355,6 +361,7 @@ def main() -> int:
             process = subprocess.Popen([client, "--fixture-profile", profile, "--shared-host-proof-dir", str(runtime / profile)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             attempt.processes[profile] = process
         if len({process.pid for process in attempt.processes.values()}) != 2: raise ProofFailure("Pair child identity collision")
+        print("[role-proof] waiting for both Pair clients to reach MovementReady", flush=True)
         validate_ready(attempt)
         review("ManualReadyReview")
         turns = [run_turn(attempt, "pair-a", "pair-b", 1)]
@@ -402,6 +409,7 @@ def main() -> int:
         success = True
         return 0
     except ProofFailure as error:
+        print(f"[role-proof] failed: {str(error).replace(chr(10), ' ')[:96]}", file=sys.stderr, flush=True)
         attempt.note("machine", str(error).replace("\n", " ")[:96])
         return 1
     finally:
