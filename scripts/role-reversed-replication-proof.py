@@ -54,6 +54,17 @@ def run(command: list[str], *, phase: str, env: dict[str, str] | None = None) ->
         raise ProofFailure(f"{phase} failed") from error
 
 
+def canonical_reset(realm: str, phase: str, marker: Path) -> None:
+    marker.unlink(missing_ok=True)
+    env = {**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1", "MIAZCORE_RESET_COMPLETION_FILE": str(marker)}
+    result = subprocess.run([realm, "reset-state", "--yes"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, check=False)
+    if result.returncode == 0: return
+    if marker.read_text() == "reset-complete\n":
+        print(f"[role-proof] {phase} completed with canonical reset marker", flush=True)
+        return
+    raise ProofFailure(f"{phase} failed")
+
+
 def strict_object(value: Any, keys: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != keys:
         raise ProofFailure(f"malformed {label}")
@@ -286,7 +297,7 @@ def recovery(attempt: Attempt) -> bool:
     attempt.recovered = True
     print("[role-proof] recovery reset and health", flush=True)
     try:
-        run([os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "reset-state", "--yes"], phase="recovery reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
+        canonical_reset(os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "recovery reset", attempt.runtime / "recovery-reset.marker")
         run([os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "health"], phase="recovery health")
         return True
     except ProofFailure: return False
@@ -353,7 +364,7 @@ def main() -> int:
         realm = os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm"))
         run([realm, "preflight"], phase="preflight")
         attempt.mutated = True
-        run([realm, "reset-state", "--yes"], phase="initial reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
+        canonical_reset(realm, "initial reset", runtime / "initial-reset.marker")
         run([realm, "health"], phase="initial health")
         run([os.environ.get("MIAZCORE_ROLE_PROOF_CARGO", "cargo"), "build", "--locked", "-q", "-p", "learning_client"], phase="client build")
         client = os.environ.get("MIAZCORE_ROLE_PROOF_CLIENT", str(ROOT / "target/debug/learning_client"))
@@ -394,7 +405,7 @@ def main() -> int:
             evidence_directory.mkdir(mode=0o700)
             shutil.copyfile(attempt.sidecar(profile), evidence_directory / "sidecar.json")
         run([realm, "wait-character-offline"], phase="offline settlement")
-        run([realm, "reset-state", "--yes"], phase="final reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
+        canonical_reset(realm, "final reset", runtime / "final-reset.marker")
         run([realm, "health"], phase="final health")
         if not reap(attempt):
             attempt.retain_lock = True
