@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""One bounded, role-reversed Shared-Host Multi-client Simulation attempt."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+PROFILES = ("pair-a", "pair-b")
+TITLES = {"pair-a": "Miazcore — Diagnostic World — PAIR A", "pair-b": "Miazcore — Diagnostic World — PAIR B"}
+COMMANDS = {"idle", "perform-role-turn", "show-projection-snap", "request-clean-shutdown"}
+FIRST_UPDATE_NS = 331_000_000
+STOP_UPDATE_NS = 508_000_000
+REMOVAL_NS = 19_760_000_000
+
+
+class ProofFailure(RuntimeError):
+    pass
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run(command: list[str], *, phase: str, env: dict[str, str] | None = None) -> None:
+    try:
+        subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ProofFailure(f"{phase} failed") from error
+
+
+def strict_object(value: Any, keys: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise ProofFailure(f"malformed {label}")
+    return value
+
+
+def valid_pose(value: Any) -> dict[str, Any]:
+    pose = strict_object(value, {"map_id", "east", "north", "elevation", "orientation"}, "pose")
+    if not isinstance(pose["map_id"], int) or any(not isinstance(pose[key], (int, float)) or not float(pose[key]) == float(pose[key]) for key in pose if key != "map_id"):
+        raise ProofFailure("malformed pose")
+    return pose
+
+
+def distance(a: dict[str, Any], b: dict[str, Any]) -> float:
+    if a["map_id"] != b["map_id"]:
+        raise ProofFailure("remote pose map mismatch")
+    return sum((float(a[key]) - float(b[key])) ** 2 for key in ("east", "north", "elevation")) ** 0.5
+
+
+def read_sidecar(path: Path, profile: str, attempt_id: str) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ProofFailure("missing or malformed sidecar") from error
+    sidecar = strict_object(value, {"schema", "attempt_id", "profile", "guid", "entry_anchor", "movement_ready", "events", "terminal"}, "sidecar")
+    if sidecar["schema"] != "miazcore.shared-host-replication-sidecar.v1" or sidecar["attempt_id"] != attempt_id or sidecar["profile"] != profile:
+        raise ProofFailure("sidecar identity drift")
+    if not isinstance(sidecar["guid"], str) or not re.fullmatch(r"[0-9a-f]{16}", sidecar["guid"]):
+        raise ProofFailure("invalid sidecar guid")
+    if sidecar["entry_anchor"] is not None:
+        valid_pose(sidecar["entry_anchor"])
+    if not isinstance(sidecar["movement_ready"], bool) or not isinstance(sidecar["events"], list):
+        raise ProofFailure("malformed sidecar state")
+    terminal = strict_object(sidecar["terminal"], {"state", "failure_category", "acknowledged_revision", "command_result", "projection_snap_acknowledged"}, "terminal")
+    if terminal["state"] not in {"active", "offline", "failed"} or terminal["command_result"] not in COMMANDS | {None}:
+        raise ProofFailure("invalid sidecar terminal")
+    sequences = []
+    for event in sidecar["events"]:
+        strict_object(event, {"sequence", "kind", "remote", "submitted"}, "sidecar event")
+        if event["kind"] not in {"remote-created", "remote-updated", "remote-removed", "remote-faulted", "movement-submitted"} or not isinstance(event["sequence"], int):
+            raise ProofFailure("invalid sidecar event")
+        sequences.append(event["sequence"])
+        if event["remote"] is not None:
+            remote = strict_object(event["remote"], {"guid", "realm_observed_pose", "fault_category"}, "remote evidence")
+            if not isinstance(remote["guid"], str) or (remote["realm_observed_pose"] is not None and not valid_pose(remote["realm_observed_pose"])):
+                raise ProofFailure("invalid remote evidence")
+        if event["submitted"] is not None:
+            submitted = strict_object(event["submitted"], {"pose", "stopped"}, "submitted evidence")
+            valid_pose(submitted["pose"])
+            if not isinstance(submitted["stopped"], bool): raise ProofFailure("invalid submitted evidence")
+    if sequences != sorted(set(sequences)):
+        raise ProofFailure("reordered or duplicate sidecar events")
+    return sidecar
+
+
+def validate_remote_lifecycle(sidecar: dict[str, Any], peer_guid: str) -> None:
+    created = removed = False
+    for event in sidecar["events"]:
+        remote = event["remote"]
+        if remote is None: continue
+        if remote["guid"] != peer_guid or event["kind"] == "remote-faulted":
+            raise ProofFailure("unexpected or faulted Remote Avatar lifecycle")
+        if event["kind"] == "remote-created":
+            if created or removed: raise ProofFailure("invalid Remote Avatar create lifecycle")
+            created = True
+        elif event["kind"] == "remote-updated" and (not created or removed):
+            raise ProofFailure("invalid Remote Avatar update lifecycle")
+        elif event["kind"] == "remote-removed":
+            if not created or removed: raise ProofFailure("invalid Remote Avatar removal lifecycle")
+            removed = True
+
+
+def event_after(sidecar: dict[str, Any], sequence: int, kind: str, guid: str | None = None) -> dict[str, Any] | None:
+    for event in sidecar["events"]:
+        if event["sequence"] <= sequence or event["kind"] != kind:
+            continue
+        if guid is None or (event["remote"] and event["remote"]["guid"] == guid): return event
+    return None
+
+
+def last_stopped_submission(sidecar: dict[str, Any]) -> dict[str, Any] | None:
+    events = [event["submitted"] for event in sidecar["events"] if event["submitted"] and event["submitted"]["stopped"]]
+    return events[-1] if events else None
+
+
+def bind_capture(png: Path, metadata: Path, attempt_id: str, candidate_sha: str, processes: dict[str, subprocess.Popen[bytes]]) -> None:
+    if not png.is_file() or png.is_symlink() or png.stat().st_size < 128:
+        raise ProofFailure("capture is missing or implausibly small")
+    if not any(value > 16 for value in png.read_bytes()):
+        raise ProofFailure("capture is black or empty")
+    try:
+        value = json.loads(metadata.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ProofFailure("capture metadata is missing or malformed") from error
+    capture = strict_object(value, {"schema", "backend", "windows"}, "capture metadata")
+    if capture["schema"] != "miazcore.pair-window-capture.v1" or capture["backend"] != "ScreenCaptureKit" or not isinstance(capture["windows"], list) or len(capture["windows"]) != 2:
+        raise ProofFailure("capture metadata is not closed")
+    expected = [(profile, processes[profile].pid, TITLES[profile]) for profile in PROFILES]
+    records = []
+    for window in capture["windows"]:
+        record = strict_object(window, {"profile", "pid", "window_id", "title", "width", "height"}, "capture window")
+        if not isinstance(record["window_id"], int) or not all(isinstance(record[key], int) and record[key] > 0 for key in ("width", "height")):
+            raise ProofFailure("capture window identity is invalid")
+        records.append((record["profile"], record["pid"], record["title"], record["window_id"]))
+    if [record[:3] for record in records] != expected or len({record[3] for record in records}) != 2:
+        raise ProofFailure("capture does not bind two exact Pair windows")
+    atomic_json(metadata, {"schema": "miazcore.pair-window-capture.v1", "attempt_id": attempt_id, "candidate_sha": candidate_sha, "backend": "ScreenCaptureKit", "utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "png_sha256": sha256(png), "width": sum(record["width"] for record in capture["windows"]), "height": max(record["height"] for record in capture["windows"]), "windows": capture["windows"]})
+
+
+@dataclass
+class Attempt:
+    root: Path
+    attempt_id: str
+    candidate_sha: str
+    runtime: Path
+    attempt: Path
+    diagnostics: list[dict[str, str]] = field(default_factory=list)
+    commands: list[dict[str, Any]] = field(default_factory=list)
+    processes: dict[str, subprocess.Popen[bytes]] = field(default_factory=dict)
+    mutated: bool = False
+    recovered: bool = False
+    retain_lock: bool = False
+
+    def note(self, phase: str, category: str) -> None:
+        self.diagnostics.append({"phase": phase, "category": category})
+        atomic_json(self.attempt / "diagnostics.json", {"schema": "miazcore.machine-diagnostics.v1", "attempt_id": self.attempt_id, "diagnostics": self.diagnostics})
+
+    def sidecar(self, profile: str) -> Path:
+        return self.runtime / profile / "sidecar.json"
+
+    def command(self, profile: str) -> Path:
+        return self.runtime / profile / "command.json"
+
+
+def wait_for(predicate: Any, deadline_ns: int, message: str, *, absolute: bool = False) -> Any:
+    end = deadline_ns if absolute else time.monotonic_ns() + deadline_ns
+    while time.monotonic_ns() <= end:
+        value = predicate()
+        if value is not None: return value
+        time.sleep(0.01)
+    raise ProofFailure(message)
+
+
+def review(label: str) -> None:
+    if os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER") == "1": return
+    if not sys.stdin.isatty(): raise ProofFailure(f"{label} requires an interactive reviewer")
+    timeout = int(os.environ.get("MIAZCORE_ROLE_PROOF_REVIEW_TIMEOUT_SECONDS", "120"))
+    if timeout < 1: raise ProofFailure("manual review timeout is invalid")
+    print(f"{label}: inspect the two Diagnostic World windows, type PASS to continue within {timeout}s: ", end="", flush=True)
+    if not select.select([sys.stdin], [], [], timeout)[0] or sys.stdin.readline().strip() != "PASS":
+        raise ProofFailure(f"{label} rejected")
+
+
+def write_command(attempt: Attempt, profile: str, revision: int, command: str) -> int:
+    if profile not in PROFILES or command not in COMMANDS or revision < 1:
+        raise ProofFailure("invalid parent command")
+    atomic_json(attempt.command(profile), {"revision": revision, "command": command})
+    watermark = time.monotonic_ns()
+    attempt.commands.append({"profile": profile, "revision": revision, "command": command, "watermark_ns": watermark})
+    return watermark
+
+
+def wait_ack(attempt: Attempt, profile: str, revision: int, command: str, deadline_ns: int = 20_000_000_000, *, absolute: bool = False) -> dict[str, Any]:
+    def accepted() -> dict[str, Any] | None:
+        sidecar = read_sidecar(attempt.sidecar(profile), profile, attempt.attempt_id)
+        terminal = sidecar["terminal"]
+        if terminal["state"] == "failed": raise ProofFailure("client proof fault")
+        if terminal["acknowledged_revision"] == revision and terminal["command_result"] == command: return sidecar
+        return None
+    value = wait_for(accepted, deadline_ns, "command acknowledgement timed out", absolute=absolute)
+    attempt.commands[-1]["acknowledged"] = True
+    return value
+
+
+def validate_ready(attempt: Attempt) -> tuple[dict[str, Any], dict[str, Any]]:
+    def ready() -> tuple[dict[str, Any], dict[str, Any]] | None:
+        a, b = (read_sidecar(attempt.sidecar(profile), profile, attempt.attempt_id) for profile in PROFILES)
+        if not a["movement_ready"] or not b["movement_ready"] or a["entry_anchor"] is None or b["entry_anchor"] is None: return None
+        if a["guid"] == b["guid"] or a["entry_anchor"]["map_id"] != b["entry_anchor"]["map_id"]: raise ProofFailure("Pair readiness identity or map mismatch")
+        validate_remote_lifecycle(a, b["guid"])
+        validate_remote_lifecycle(b, a["guid"])
+        if not event_after(a, 0, "remote-created", b["guid"]) or not event_after(b, 0, "remote-created", a["guid"]): return None
+        return a, b
+    return wait_for(ready, 30_000_000_000, "Pair readiness timed out")
+
+
+def run_turn(attempt: Attempt, mover: str, observer: str, revision: int) -> dict[str, Any]:
+    before = read_sidecar(attempt.sidecar(observer), observer, attempt.attempt_id)
+    before_sequence = before["events"][-1]["sequence"] if before["events"] else 0
+    watermark = write_command(attempt, mover, revision, "perform-role-turn")
+    first_deadline = watermark + FIRST_UPDATE_NS
+    terminal_deadline = watermark + STOP_UPDATE_NS
+    first = wait_for(lambda: event_after(read_sidecar(attempt.sidecar(observer), observer, attempt.attempt_id), before_sequence, "remote-updated", read_sidecar(attempt.sidecar(mover), mover, attempt.attempt_id)["guid"]), first_deadline, "observer first update deadline exceeded", absolute=True)
+    moved = wait_ack(attempt, mover, revision, "perform-role-turn", terminal_deadline, absolute=True)
+    stopped = last_stopped_submission(moved)
+    if stopped is None: raise ProofFailure("mover lacks stopped Submitted Pose")
+    if moved["entry_anchor"] is None or not 2.0 <= distance(moved["entry_anchor"], stopped["pose"]) <= 4.0:
+        raise ProofFailure("Replicated Move is outside its bounded distance")
+    def matching_terminal() -> dict[str, Any] | None:
+        observer_sidecar = read_sidecar(attempt.sidecar(observer), observer, attempt.attempt_id)
+        for event in observer_sidecar["events"]:
+            remote = event["remote"]
+            if event["sequence"] > first["sequence"] and event["kind"] == "remote-updated" and remote and remote["guid"] == moved["guid"] and remote["realm_observed_pose"] and distance(remote["realm_observed_pose"], stopped["pose"]) <= 0.25:
+                return event
+        return None
+    terminal = wait_for(matching_terminal, terminal_deadline, "observer terminal update deadline exceeded", absolute=True)
+    observed = terminal["remote"]["realm_observed_pose"] if terminal["remote"] else None
+    if observed is None or distance(observed, stopped["pose"]) > 0.25: raise ProofFailure("observer terminal pose mismatch")
+    return {"mover": mover, "observer": observer, "watermark_ns": watermark, "first_sequence": first["sequence"], "terminal_sequence": terminal["sequence"], "submitted_pose": stopped["pose"], "realm_observed_pose": observed}
+
+
+def reap(attempt: Attempt) -> bool:
+    for process in attempt.processes.values():
+        if process.poll() is None: process.terminate()
+    end = time.monotonic() + 10
+    while time.monotonic() < end and any(p.poll() is None for p in attempt.processes.values()): time.sleep(.05)
+    for process in attempt.processes.values():
+        if process.poll() is None: process.kill()
+    try:
+        return all(process.wait(timeout=2) is not None for process in attempt.processes.values())
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def recovery(attempt: Attempt) -> bool:
+    if not attempt.mutated or attempt.recovered: return True
+    attempt.recovered = True
+    try:
+        run([os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "reset-state", "--yes"], phase="recovery reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
+        run([os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm")), "health"], phase="recovery health")
+        return True
+    except ProofFailure: return False
+
+
+def seal_attempt(directory: Path) -> None:
+    for path in directory.rglob("*"):
+        if path.is_file(): os.chmod(path, 0o400)
+        elif path.is_dir(): os.chmod(path, 0o500)
+    os.chmod(directory, 0o500)
+
+
+def versions(candidate: str) -> dict[str, Any]:
+    rust = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False).stdout.strip()
+    pair = ROOT / "infra/azerothcore/fixtures"
+    fixture_digest = hashlib.sha256((sha256(pair / "reference-pair-a-character.pdump.sha256") + sha256(pair / "reference-pair-b-character.pdump.sha256")).encode()).hexdigest()
+    images = [line.split("image:", 1)[1].strip() for line in (ROOT / "infra/azerothcore/compose.yaml").read_text().splitlines() if "image:" in line]
+    if not images or any("@sha256:" not in image for image in images): raise ProofFailure("locked Realm image identity is unavailable")
+    image_identity = hashlib.sha256("\n".join(images).encode()).hexdigest()
+    return {"schema": "miazcore.shared-host-versions.v1", "candidate_sha": candidate, "host_os": sys.platform, "rust": rust, "topology": ["127.0.0.1:3724", "127.0.0.1:8085"], "realm_image_identity": image_identity, "fixture_pair_digest": fixture_digest}
+
+
+def main() -> int:
+    test_adapter = os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER") == "1"
+    controlled_overrides = ("MIAZCORE_ROLE_PROOF_ROOT", "MIAZCORE_ROLE_PROOF_REALM", "MIAZCORE_ROLE_PROOF_CARGO", "MIAZCORE_ROLE_PROOF_CLIENT", "MIAZCORE_ROLE_PROOF_CAPTURE")
+    if not test_adapter and any(name in os.environ for name in controlled_overrides):
+        raise ProofFailure("role-reversed proof does not accept caller-controlled adapters")
+    if os.environ.get("MIAZCORE_ROLE_PROOF_ROOT"):
+        global ROOT
+        ROOT = Path(os.environ["MIAZCORE_ROLE_PROOF_ROOT"]).resolve()
+    def interrupted(_: int, __: Any) -> None:
+        raise ProofFailure("interrupted")
+    signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    if subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout:
+        raise ProofFailure("role-reversed proof requires a clean checkout")
+    candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not SHA_RE.fullmatch(candidate): raise ProofFailure("candidate identity is unavailable")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    attempt_id = f"{stamp}-{candidate[:12]}"
+    lock = ROOT / ".scratch/learning-client/.realm-test.lock"
+    try: lock.mkdir()
+    except FileExistsError: return 75
+    runtime = ROOT / ".scratch/shared-host-replication/runtime" / attempt_id
+    attempt_dir = ROOT / "artifacts/shared-host-replication/attempts" / attempt_id
+    runtime.mkdir(parents=True, mode=0o700)
+    attempt_dir.mkdir(parents=True, mode=0o700)
+    os.chmod(runtime, 0o700)
+    os.chmod(attempt_dir, 0o700)
+    attempt = Attempt(ROOT, attempt_id, candidate, runtime, attempt_dir)
+    success = False
+    try:
+        (lock / "owner").write_text(f"script=scripts/role-reversed-replication-proof.py\npid={os.getpid()}\nrun={attempt_id}\n")
+        (attempt_dir / "candidate_sha").write_text(candidate + "\n")
+        version_record = versions(candidate)
+        strict_object(version_record, {"schema", "candidate_sha", "host_os", "rust", "topology", "realm_image_identity", "fixture_pair_digest"}, "versions")
+        atomic_json(attempt_dir / "versions.json", version_record)
+        atomic_json(attempt_dir / "diagnostics.json", {"schema": "miazcore.machine-diagnostics.v1", "attempt_id": attempt_id, "diagnostics": []})
+        for profile in PROFILES:
+            directory = runtime / profile; directory.mkdir(mode=0o700)
+            os.chmod(directory, 0o700)
+            atomic_json(directory / "admission.json", {"schema": "miazcore.shared-host-proof-admission.v1", "attempt_id": attempt_id, "profile": profile})
+        realm = os.environ.get("MIAZCORE_ROLE_PROOF_REALM", str(ROOT / "infra/azerothcore/realm"))
+        run([realm, "preflight"], phase="preflight")
+        attempt.mutated = True
+        run([realm, "reset-state", "--yes"], phase="initial reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
+        run([realm, "health"], phase="initial health")
+        run([os.environ.get("MIAZCORE_ROLE_PROOF_CARGO", "cargo"), "build", "--locked", "-q", "-p", "learning_client"], phase="client build")
+        client = os.environ.get("MIAZCORE_ROLE_PROOF_CLIENT", str(ROOT / "target/debug/learning_client"))
+        for profile in PROFILES:
+            process = subprocess.Popen([client, "--fixture-profile", profile, "--shared-host-proof-dir", str(runtime / profile)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            attempt.processes[profile] = process
+        if len({process.pid for process in attempt.processes.values()}) != 2: raise ProofFailure("Pair child identity collision")
+        validate_ready(attempt)
+        review("ManualReadyReview")
+        turns = [run_turn(attempt, "pair-a", "pair-b", 1)]
+        review("ManualAReview")
+        turns.append(run_turn(attempt, "pair-b", "pair-a", 1))
+        review("ManualBReview")
+        write_command(attempt, "pair-a", 2, "show-projection-snap")
+        snap = wait_ack(attempt, "pair-a", 2, "show-projection-snap")
+        if not snap["terminal"]["projection_snap_acknowledged"]: raise ProofFailure("projection snap acknowledgement missing")
+        review("ManualSnapReview")
+        capture = os.environ.get("MIAZCORE_ROLE_PROOF_CAPTURE", str(ROOT / "scripts/macos-pair-window-capture.sh"))
+        run([capture, str(attempt_dir / "capture.png"), str(attempt_dir / "capture.json"), str(attempt.processes["pair-a"].pid), str(attempt.processes["pair-b"].pid)], phase="two-window capture")
+        bind_capture(attempt_dir / "capture.png", attempt_dir / "capture.json", attempt_id, candidate, attempt.processes)
+        write_command(attempt, "pair-b", 2, "request-clean-shutdown")
+        wait_ack(attempt, "pair-b", 2, "request-clean-shutdown")
+        removal_acknowledged_ns = time.monotonic_ns()
+        removal = wait_for(lambda: event_after(read_sidecar(attempt.sidecar("pair-a"), "pair-a", attempt_id), 0, "remote-removed", read_sidecar(attempt.sidecar("pair-b"), "pair-b", attempt_id)["guid"]), removal_acknowledged_ns + REMOVAL_NS, "Pair B removal deadline exceeded", absolute=True)
+        review("ManualRemovalReview")
+        write_command(attempt, "pair-a", 3, "request-clean-shutdown")
+        wait_ack(attempt, "pair-a", 3, "request-clean-shutdown")
+        wait_for(lambda: all(read_sidecar(attempt.sidecar(profile), profile, attempt_id)["terminal"]["state"] == "offline" for profile in PROFILES) or None, 60_000_000_000, "Pair offline settlement timed out")
+        final_a = read_sidecar(attempt.sidecar("pair-a"), "pair-a", attempt_id)
+        final_b = read_sidecar(attempt.sidecar("pair-b"), "pair-b", attempt_id)
+        validate_remote_lifecycle(final_a, final_b["guid"])
+        validate_remote_lifecycle(final_b, final_a["guid"])
+        atomic_json(attempt_dir / "commands.json", {"schema": "miazcore.machine-commands.v1", "attempt_id": attempt_id, "commands": attempt.commands})
+        atomic_json(attempt_dir / "turns.json", {"schema": "miazcore.machine-turns.v1", "attempt_id": attempt_id, "turns": turns, "removal_acknowledged_ns": removal_acknowledged_ns, "removal_sequence": removal["sequence"]})
+        for profile in PROFILES:
+            evidence_directory = attempt_dir / profile
+            evidence_directory.mkdir(mode=0o700)
+            shutil.copyfile(attempt.sidecar(profile), evidence_directory / "sidecar.json")
+        run([realm, "wait-character-offline"], phase="offline settlement")
+        run([realm, "reset-state", "--yes"], phase="final reset", env={**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1"})
+        run([realm, "health"], phase="final health")
+        if not reap(attempt):
+            attempt.retain_lock = True
+            raise ProofFailure("child reap failed")
+        attempt.processes.clear()
+        atomic_json(attempt_dir / "machine-summary.json", {"schema": "miazcore.machine-summary.v1", "attempt_id": attempt_id, "machine_result": "PASS", "terminal_phase": "final-realm-health", "cleanup": "reaped", "final_realm_health": "passed"})
+        paths = ["candidate_sha", "versions.json", "commands.json", "pair-a/sidecar.json", "pair-b/sidecar.json", "turns.json", "capture.png", "capture.json"]
+        table = {path: sha256(attempt_dir / path) for path in sorted(paths)}
+        atomic_json(attempt_dir / "machine-provenance.json", {"schema": "miazcore.machine-provenance.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "realm_image_identity": version_record["realm_image_identity"], "machine_result": "PASS", "sha256": table, "subject_sha256": hashlib.sha256(json.dumps(table, sort_keys=True).encode()).hexdigest()})
+        atomic_json(attempt_dir / "attempt.json", {"schema": "miazcore.machine-attempt.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "started_utc": stamp, "machine_result": "PASS"})
+        seal_attempt(attempt_dir)
+        success = True
+        return 0
+    except ProofFailure as error:
+        attempt.note("machine", str(error).replace("\n", " ")[:96])
+        return 1
+    finally:
+        if not reap(attempt): attempt.retain_lock = True; attempt.note("cleanup", "child-reap-failed")
+        if not success and not recovery(attempt): attempt.retain_lock = True; attempt.note("recovery", "failed")
+        if not success:
+            atomic_json(attempt_dir / "attempt.json", {"schema": "miazcore.machine-attempt.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "started_utc": stamp, "machine_result": "FAIL"})
+            atomic_json(attempt_dir / "machine-summary.json", {"schema": "miazcore.machine-summary.v1", "attempt_id": attempt_id, "machine_result": "FAIL", "terminal_phase": "machine-failed", "cleanup": "child-reap-failed" if attempt.retain_lock else "reaped", "recovery": "failed" if attempt.retain_lock else "passed", "final_realm_health": "not-run"})
+        shutil.rmtree(runtime, ignore_errors=True)
+        if not attempt.retain_lock:
+            (lock / "owner").unlink(missing_ok=True)
+            lock.rmdir()
+
+
+if __name__ == "__main__":
+    try: raise SystemExit(main())
+    except ProofFailure as error: print(str(error), file=sys.stderr); raise SystemExit(1)

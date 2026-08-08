@@ -10,8 +10,10 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo metadata --locked --no-deps --format-version 1 | scripts/check_dependency_boundaries.py
 scripts/test-acceptance-evidence.sh
-bash -n infra/azerothcore/realm scripts/placement-probe.sh
+bash -n infra/azerothcore/realm scripts/placement-probe.sh scripts/macos-pair-window-capture.sh scripts/role-reversed-replication-proof.sh scripts/test-role-reversed-replication-proof.sh
+python3 -m py_compile scripts/role-reversed-replication-proof.py
 scripts/test-placement-probe-contract.sh
 scripts/test-placement-probe-behavior.sh
+scripts/test-role-reversed-replication-proof.sh
 CC_x86_64_pc_windows_msvc=clang \
   cargo check --locked --workspace --all-targets --target x86_64-pc-windows-msvc

@@ -1,7 +1,7 @@
 # Implement role-reversed live machine proof
 
 Type: implementation
-Status: open
+Status: claimed
 Blocked by: [Implement proof-aware Pair client boundary](27-implement-proof-aware-pair-client-boundary.md)
 
 ## Objective
@@ -47,3 +47,11 @@ and Placement Probe are healthy, and the checkout is clean.
 
 - Retained Machine Attempt with canonical semantic sidecars, capture metadata,
   provenance hash table, and final Realm health; no pixel-only semantic claim.
+
+## Answer
+
+Implementation is in progress. The repository-owned controller, bounded Pair
+admission, semantic sidecar checks, controlled capture adapter, retained
+Machine Attempt records, and fake-adapter behavior tests are present. The
+remaining exit evidence is the interactive reset-scoped macOS run, including
+its required manual checkpoints and real dual-window ScreenCaptureKit capture.
