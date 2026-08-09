@@ -59,7 +59,7 @@ def canonical_reset(realm: str, phase: str, marker: Path) -> None:
     env = {**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1", "MIAZCORE_RESET_COMPLETION_FILE": str(marker)}
     result = subprocess.run([realm, "reset-state", "--yes"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, check=False)
     if result.returncode == 0: return
-    if marker.read_text() == "reset-complete\n":
+    if marker.is_file() and marker.read_text() == "reset-complete\n":
         print(f"[role-proof] {phase} completed with canonical reset marker", flush=True)
         return
     raise ProofFailure(f"{phase} failed")
@@ -373,7 +373,14 @@ def main() -> int:
         run([os.environ.get("MIAZCORE_ROLE_PROOF_CARGO", "cargo"), "build", "--locked", "-q", "-p", "learning_client"], phase="client build")
         client = os.environ.get("MIAZCORE_ROLE_PROOF_CLIENT", str(ROOT / "target/debug/learning_client"))
         for profile in PROFILES:
-            process = subprocess.Popen([client, "--fixture-profile", profile, "--shared-host-proof-dir", str(runtime / profile)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            log = (runtime / profile / "client.log").open("wb")
+            process = subprocess.Popen(
+                [client, "--fixture-profile", profile, "--shared-host-proof-dir", str(runtime / profile)],
+                cwd=ROOT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            log.close()
             attempt.processes[profile] = process
         if len({process.pid for process in attempt.processes.values()}) != 2: raise ProofFailure("Pair child identity collision")
         print("[role-proof] waiting for both Pair clients to reach MovementReady", flush=True)
