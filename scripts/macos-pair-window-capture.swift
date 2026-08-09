@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import ScreenCaptureKit
+import ImageIO
+import UniformTypeIdentifiers
 
 guard CommandLine.arguments.count == 7,
       let firstPid = Int32(CommandLine.arguments[1]),
@@ -33,18 +35,36 @@ func capturePair() async throws {
     let width = images.reduce(0) { $0 + $1.0.width }
     let height = images.map { $0.0.height }.max() ?? 0
     guard width > 0 && height > 0 else { throw NSError(domain: "miazcore", code: 2, userInfo: [NSLocalizedDescriptionKey: "empty Pair window capture"]) }
-    let composite = NSImage(size: NSSize(width: width, height: height))
-    composite.lockFocus()
+    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+          let composite = CGContext(
+              data: nil,
+              width: width,
+              height: height,
+              bitsPerComponent: 8,
+              bytesPerRow: width * 4,
+              space: colorSpace,
+              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          ) else {
+        throw NSError(domain: "miazcore", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pair window bitmap allocation failed"])
+    }
     var x = 0
     for (image, _, _) in images {
-        NSGraphicsContext.current?.cgContext.draw(image, in: CGRect(x: x, y: 0, width: image.width, height: image.height))
+        composite.draw(image, in: CGRect(x: x, y: 0, width: image.width, height: image.height))
         x += image.width
     }
-    composite.unlockFocus()
-    guard let png = composite.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0) })?.representation(using: .png, properties: [:]) else {
+    guard let compositeImage = composite.makeImage(),
+          let destination = CGImageDestinationCreateWithURL(
+              pngURL as CFURL,
+              UTType.png.identifier as CFString,
+              1,
+              nil
+          ) else {
         throw NSError(domain: "miazcore", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pair window PNG encoding failed"])
     }
-    try png.write(to: pngURL, options: .atomic)
+    CGImageDestinationAddImage(destination, compositeImage, nil)
+    guard CGImageDestinationFinalize(destination) else {
+        throw NSError(domain: "miazcore", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pair window PNG encoding failed"])
+    }
     let records: [[String: Any]] = zip(requests, images).map { request, image in
         ["profile": request.2, "pid": Int(request.0), "window_id": image.1.windowID,
          "title": request.1, "width": image.0.width, "height": image.0.height]
