@@ -366,6 +366,13 @@ fn drive_proof_controls(
         return;
     }
     if matches!(view.snapshot().phase, ClientPhase::Failed(_)) {
+        if let Some(failure) = view.snapshot().latest_failure.as_ref() {
+            eprintln!(
+                "[shared-host-proof] client failure at {}: {}",
+                failure.stage(),
+                failure.context()
+            );
+        }
         state.terminal = TerminalState::Failed;
         state.failure_category = view
             .snapshot()
