@@ -1831,9 +1831,16 @@ where
         let records = match decode_remote_player_frame(&frame) {
             Ok(records) => records,
             Err(error) => {
+                let prefix = frame
+                    .payload()
+                    .iter()
+                    .take(12)
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
                 eprintln!(
-                    "[movement-publication] remote frame decode failed opcode=0x{:04x}: {error:?}",
-                    frame.opcode()
+                    "[movement-publication] remote frame decode failed opcode=0x{:04x} len={} prefix={prefix}: {error:?}",
+                    frame.opcode(),
+                    frame.payload().len(),
                 );
                 boundary.clear_remote_avatar_for_session_failure();
                 return Err(world_protocol_failure(
