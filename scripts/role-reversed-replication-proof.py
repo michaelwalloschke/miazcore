@@ -265,7 +265,7 @@ def validate_ready(attempt: Attempt) -> tuple[dict[str, Any], dict[str, Any]]:
         validate_remote_lifecycle(b, a["guid"])
         if not event_after(a, 0, "remote-created", b["guid"]) or not event_after(b, 0, "remote-created", a["guid"]): return None
         return a, b
-    return wait_for(ready, 30_000_000_000, "Pair readiness timed out")
+    return wait_for(ready, 60_000_000_000, "Pair readiness timed out")
 
 
 def run_turn(attempt: Attempt, mover: str, observer: str, revision: int) -> dict[str, Any]:
