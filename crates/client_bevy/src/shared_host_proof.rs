@@ -20,10 +20,9 @@ use crate::{ClientScheduleSet, DiagnosticView, SessionBridge};
 
 const COMMAND_FILE: &str = "command.json";
 const SIDECAR_FILE: &str = "sidecar.json";
-// The runtime's fixed ticks overshoot this 260 ms target past 2 m; the parent
-// independently rejects any result outside the 2–4 m contract.  The margin
-// is needed for the stop publication and observer update before 508 ms.
-const ROLE_TURN_DURATION: Duration = Duration::from_millis(260);
+// At 280 ms the fixed-tick turn reaches the 2–4 m contract while leaving
+// enough margin for stop publication and observer update before 508 ms.
+const ROLE_TURN_DURATION: Duration = Duration::from_millis(280);
 const PROJECTION_SNAP_VISIBLE_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug)]
