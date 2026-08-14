@@ -54,13 +54,14 @@ def run(command: list[str], *, phase: str, env: dict[str, str] | None = None) ->
         raise ProofFailure(f"{phase} failed") from error
 
 
-def run_capture(command: list[str]) -> None:
+def run_capture(command: list[str], log: Path) -> None:
     result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, check=False)
+    log.write_text(result.stdout + result.stderr)
+    os.chmod(log, 0o600)
     if result.returncode == 0:
+        log.unlink()
         return
-    detail = (result.stderr or result.stdout).strip().splitlines()
-    detail = detail[-1] if detail else "capture adapter returned no diagnostic"
-    raise ProofFailure(f"two-window capture failed: {detail[:72]}")
+    raise ProofFailure("two-window capture failed; see capture.log")
 
 
 def canonical_reset(realm: str, phase: str, marker: Path) -> None:
@@ -405,7 +406,7 @@ def main() -> int:
         review("ManualSnapReview")
         capture = os.environ.get("MIAZCORE_ROLE_PROOF_CAPTURE", str(ROOT / "scripts/macos-pair-window-capture.sh"))
         print("[role-proof] two-window capture", flush=True)
-        run_capture([capture, str(attempt_dir / "capture.png"), str(attempt_dir / "capture.json"), str(attempt.processes["pair-a"].pid), str(attempt.processes["pair-b"].pid)])
+        run_capture([capture, str(attempt_dir / "capture.png"), str(attempt_dir / "capture.json"), str(attempt.processes["pair-a"].pid), str(attempt.processes["pair-b"].pid)], attempt_dir / "capture.log")
         bind_capture(attempt_dir / "capture.png", attempt_dir / "capture.json", attempt_id, candidate, attempt.processes)
         write_command(attempt, "pair-b", 2, "request-clean-shutdown")
         wait_ack(attempt, "pair-b", 2, "request-clean-shutdown")
