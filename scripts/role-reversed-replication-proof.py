@@ -396,6 +396,9 @@ def main() -> int:
         print("[role-proof] waiting for both Pair clients to reach MovementReady", flush=True)
         validate_ready(attempt)
         review("ManualReadyReview")
+        # Let both just-entered render/event loops settle before the measured
+        # command watermark; turn deadlines themselves remain unchanged.
+        time.sleep(2)
         turns = [run_turn(attempt, "pair-a", "pair-b", 1)]
         review("ManualAReview")
         turns.append(run_turn(attempt, "pair-b", "pair-a", 1))
