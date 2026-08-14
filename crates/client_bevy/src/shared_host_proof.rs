@@ -20,10 +20,10 @@ use crate::{ClientScheduleSet, DiagnosticView, SessionBridge};
 
 const COMMAND_FILE: &str = "command.json";
 const SIDECAR_FILE: &str = "sidecar.json";
-// At the fixed 7 m/s proof speed, 300 ms is a 2.1 m turn.  It remains
-// inside the 2–4 m contract while leaving enough time for stop publication
-// and the observer update before the 508 ms terminal deadline.
-const ROLE_TURN_DURATION: Duration = Duration::from_millis(300);
+// The runtime's fixed ticks overshoot this 260 ms target past 2 m; the parent
+// independently rejects any result outside the 2–4 m contract.  The margin
+// is needed for the stop publication and observer update before 508 ms.
+const ROLE_TURN_DURATION: Duration = Duration::from_millis(260);
 const PROJECTION_SNAP_VISIBLE_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug)]
