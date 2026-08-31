@@ -17,7 +17,11 @@ let pngURL = URL(fileURLWithPath: CommandLine.arguments[5])
 let jsonURL = URL(fileURLWithPath: CommandLine.arguments[6])
 
 @available(macOS 14.0, *)
+@MainActor
 func capturePair() async throws {
+    // A Swift command-line process has no AppKit session until this singleton
+    // is touched; ScreenCaptureKit's window filter requires CGS to be ready.
+    _ = NSApplication.shared
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
     var images: [(CGImage, SCWindow, String)] = []
     for (pid, title, profile) in requests {
