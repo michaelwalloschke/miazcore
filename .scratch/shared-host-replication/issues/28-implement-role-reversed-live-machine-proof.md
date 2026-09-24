@@ -69,3 +69,9 @@ its required manual checkpoints and real dual-window ScreenCaptureKit capture.
   `crates/client_session/src/runtime.rs`; also on `clippy::too_many_lines` /
   `clippy::format_collect` in `crates/client_session/src/runtime.rs`. No Rust
   source was changed for this attempt.
+- 2026-09-24: Attempt `20260924T204228Z-1ef5a866e809` reached `MovementReady`
+  for both profiles, then stopped at `ManualReadyReview` after the user selected
+  recovery rather than visual approval. The bounded 600-second review timed out;
+  the attempt is FAIL, child processes were reaped, recovery reset/health passed,
+  and the Realm-test lock was released. No turn, snap, removal, or capture proof
+  was recorded.
