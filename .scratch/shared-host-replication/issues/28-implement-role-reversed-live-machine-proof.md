@@ -55,3 +55,17 @@ admission, semantic sidecar checks, controlled capture adapter, retained
 Machine Attempt records, and fake-adapter behavior tests are present. The
 remaining exit evidence is the interactive reset-scoped macOS run, including
 its required manual checkpoints and real dual-window ScreenCaptureKit capture.
+## Comments
+
+- 2026-09-24: Attempt `20260924T200035Z-665f31279f96` stopped at
+  `ManualReadyReview` because the controller was launched without an
+  interactive reviewer. The retained attempt is FAIL with redacted diagnostics;
+  recovery reset and health passed, and the Realm-test lock was released. The
+  controller must be rerun from an interactive terminal to complete the manual
+  checkpoints and dual-window capture.
+- 2026-09-24: `scripts/check.sh` stopped in workspace Clippy with `-D warnings`
+  on existing `clippy::chunks-exact-to-as-chunks` findings in
+  `crates/client_protocol/tests/` and
+  `crates/client_session/src/runtime.rs`; also on `clippy::too_many_lines` /
+  `clippy::format_collect` in `crates/client_session/src/runtime.rs`. No Rust
+  source was changed for this attempt.
