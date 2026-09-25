@@ -75,3 +75,10 @@ its required manual checkpoints and real dual-window ScreenCaptureKit capture.
   the attempt is FAIL, child processes were reaped, recovery reset/health passed,
   and the Realm-test lock was released. No turn, snap, removal, or capture proof
   was recorded.
+- 2026-09-25: Attempt `20260925T091232Z-2e7e6efd657b` reached `MovementReady`
+  for both profiles, then stopped at `ManualReadyReview`: no reviewer typed
+  PASS within the 600-second window. The attempt is FAIL, child processes were
+  reaped, recovery reset/health passed, the Realm-test lock was released, and
+  the Realm is healthy. No turn, snap, removal, or capture proof was recorded.
+  `.scratch/wowee-reference-value/` was relocated to /tmp for the clean-checkout
+  gate and restored afterward; it remains untracked user work.
