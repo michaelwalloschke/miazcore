@@ -360,6 +360,8 @@ pub enum ControlCommand {
         engaged: bool,
     },
     Disconnect,
+    /// Saving logout without a persistence comparison or reconnect.
+    CleanLogout,
     RetryEntry,
 }
 
@@ -372,7 +374,7 @@ impl ControlCommand {
             Self::ScriptedMovementProofStart | Self::MovementTransition { .. } => {
                 CommandKind::MovementTransition
             }
-            Self::Disconnect => CommandKind::Disconnect,
+            Self::Disconnect | Self::CleanLogout => CommandKind::Disconnect,
             Self::RetryEntry => CommandKind::RetryEntry,
         }
     }

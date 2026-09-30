@@ -1457,6 +1457,26 @@ where
                 boundary.control_consumed();
                 return Ok(RetainedLoopExit::Disconnect);
             }
+            Ok(ControlCommand::CleanLogout) => {
+                boundary.control_consumed();
+                write_world_frame(
+                    transport,
+                    client_stream,
+                    CMSG_LOGOUT_REQUEST,
+                    &[],
+                    "clean logout",
+                )?;
+                wait_for_logout_complete(
+                    transport,
+                    clock,
+                    &mut server_decoder,
+                    client_stream,
+                    active_mover,
+                    prediction.predicted(),
+                )?;
+                wait_for_offline_settlement(clock);
+                return Ok(RetainedLoopExit::Disconnect);
+            }
             Ok(ControlCommand::BeginMovementProof) => {
                 boundary.control_consumed();
                 let Some(expected) = boundary.begin_movement_proof() else {
@@ -4179,6 +4199,51 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].0, CMSG_TIME_SYNC_RESP);
         assert_eq!(frames[0].1[..4], 0x1234_5678_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn clean_logout_sends_request_and_root_ack_before_retained_session_exits() {
+        let key = login_session_key();
+        let incoming = retained_server_frames(
+            &[
+                (
+                    SMSG_FORCE_MOVE_ROOT,
+                    vec![0x01, 0x01, 0x78, 0x56, 0x34, 0x12],
+                ),
+                (SMSG_LOGOUT_COMPLETE, Vec::new()),
+            ],
+            &key,
+        );
+        let (client, mut boundary) = new_boundary(config().identity().clone()).unwrap();
+        client.send_control(ControlCommand::CleanLogout).unwrap();
+        let state = ScriptState::default();
+        let mut transport = RetainedScriptTransport {
+            polls: VecDeque::from([RetainedPoll::Pending, RetainedPoll::Bytes(incoming)]),
+            state: state.clone(),
+        };
+        let mut clock = FixedClock::default();
+        let mut client_stream = WorldClientStream::new(&key);
+        assert!(
+            run_live_movement_loop(
+                &mut boundary,
+                &mut transport,
+                &mut clock,
+                client_protocol::IncrementalWorldServerDecoder::new(&key),
+                &mut client_stream,
+                WorldPose::origin(0),
+                1,
+                7.0,
+                None,
+            )
+            .is_ok()
+        );
+        let frames = decode_client_frames(&state.writes.lock().unwrap());
+        assert_eq!(
+            frames.iter().map(|(opcode, _)| *opcode).collect::<Vec<_>>(),
+            [CMSG_LOGOUT_REQUEST, CMSG_FORCE_MOVE_ROOT_ACK]
+        );
+        assert!(frames[0].1.is_empty());
+        assert_eq!(client.snapshot().movement_proof, None);
     }
 
     #[test]

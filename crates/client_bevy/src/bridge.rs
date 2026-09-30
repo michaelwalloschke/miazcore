@@ -122,13 +122,13 @@ impl SessionBridge {
         self.session.send_control(ControlCommand::StartEntry)
     }
 
-    /// Request the session-owned clean World disconnect.
+    /// Request saving logout and Offline settlement without reconnecting.
     ///
     /// # Errors
     ///
     /// Returns an error when the retained worker cannot accept the command.
-    pub fn send_disconnect(&self) -> Result<(), BoundaryError> {
-        self.session.send_control(ControlCommand::Disconnect)
+    pub fn send_clean_logout(&self) -> Result<(), BoundaryError> {
+        self.session.send_control(ControlCommand::CleanLogout)
     }
 
     /// Retry one previously failed configured world-entry operation.

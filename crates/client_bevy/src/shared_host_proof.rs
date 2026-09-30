@@ -510,7 +510,7 @@ fn drive_proof_controls(
             state.acknowledge(accepted);
         }
         Command::RequestCleanShutdown => {
-            if session.send_disconnect().is_err() {
+            if session.send_clean_logout().is_err() {
                 state.terminal = TerminalState::Failed;
                 return;
             }
