@@ -131,7 +131,10 @@ impl SharedHostProofPlugin {
 
 impl Plugin for SharedHostProofPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SharedHostProofInputGate)
+        // Both independently running proof windows must service parent controls
+        // continuously even while the reviewer focuses the other window.
+        app.insert_resource(bevy::winit::WinitSettings::continuous())
+            .insert_resource(SharedHostProofInputGate)
             .insert_resource(SharedHostProofState::new(self.config.clone()))
             .add_systems(
                 Update,
@@ -815,6 +818,19 @@ mod tests {
         Command, CommandDocument, EventEvidence, EventKind, Pose, SharedHostProofConfig, Sidecar,
         Terminal, TerminalState, atomic_create, atomic_write, read_command,
     };
+
+    #[test]
+    fn proof_services_parent_controls_continuously_without_window_focus() {
+        let mut app = bevy::prelude::App::new();
+        app.add_plugins(super::SharedHostProofPlugin::new(SharedHostProofConfig {
+            profile: "pair-a",
+            directory: std::path::PathBuf::from("unused-proof-directory"),
+            attempt_id: "test-focus".to_owned(),
+        }));
+        let settings = app.world().resource::<bevy::winit::WinitSettings>();
+        assert_eq!(settings.focused_mode, bevy::winit::UpdateMode::Continuous);
+        assert_eq!(settings.unfocused_mode, bevy::winit::UpdateMode::Continuous);
+    }
 
     #[test]
     fn post_stop_acknowledgement_requires_a_new_matching_submitted_event() {
