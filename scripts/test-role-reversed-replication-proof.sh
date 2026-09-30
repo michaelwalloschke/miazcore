@@ -10,6 +10,28 @@ trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 
 fail() { echo "role-reversed proof behavior test failed: $*" >&2; exit 1; }
 
+python3 - "$proof" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("role_proof_clock_test", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+original = module.time.monotonic_ns
+try:
+    for limit in (module.FIRST_UPDATE_NS, module.STOP_UPDATE_NS, module.REMOVAL_NS):
+        for completion in (limit, limit + 1):
+            clock = iter((0, completion))
+            module.time.monotonic_ns = lambda: next(clock)
+            try:
+                result = module.wait_for(lambda: "observed", limit, "late", absolute=True)
+            except module.ProofFailure:
+                assert completion > limit, "exact deadline rejected"
+            else:
+                assert completion <= limit and result == "observed", "late predicate accepted"
+finally:
+    module.time.monotonic_ns = original
+PY
+
 fixture() {
   local path="$1"
   mkdir -p "$path"/{.scratch/learning-client,infra/azerothcore/fixtures,artifacts/shared-host-replication,scripts,bin,target/debug}

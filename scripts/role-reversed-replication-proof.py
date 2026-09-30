@@ -215,7 +215,9 @@ def wait_for(predicate: Any, deadline_ns: int, message: str, *, absolute: bool =
     end = deadline_ns if absolute else time.monotonic_ns() + deadline_ns
     while time.monotonic_ns() <= end:
         value = predicate()
-        if value is not None: return value
+        if value is not None:
+            if time.monotonic_ns() <= end: return value
+            break
         time.sleep(0.01)
     raise ProofFailure(message)
 

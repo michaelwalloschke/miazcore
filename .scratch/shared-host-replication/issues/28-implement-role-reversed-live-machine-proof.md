@@ -57,6 +57,18 @@ remaining exit evidence is the interactive reset-scoped macOS run, including
 its required manual checkpoints and real dual-window ScreenCaptureKit capture.
 ## Comments
 
+- 2026-09-30: Live attempt `20260930T105839Z-964781455269` reached
+  machine PASS after all five reviewer checkpoints, serial A-to-B/B-to-A
+  turns, exact two-window ScreenCaptureKit capture, semantic Pair B removal,
+  Pair A Offline settlement, final reset and final Realm health. Its eight
+  source hashes, subject digest and read-only seal were independently checked
+  in `/Users/michael/development/miazcore-ticket28-proof/artifacts/shared-host-replication/attempts/20260930T105839Z-964781455269`.
+  This is not final exit acceptance: full-ticket review identified canonical
+  evidence-schema mismatches, incomplete controller capture validation,
+  missing responsive failure shutdown/offline settlement and incomplete
+  boundary tests. The ticket remains claimed. A regression first reproduced
+  late predicate acceptance; the controller now checks the clock after the
+  predicate, with exact-limit/plus-one tests for all three calibrated limits.
 - 2026-09-24: Attempt `20260924T200035Z-665f31279f96` stopped at
   `ManualReadyReview` because the controller was launched without an
   interactive reviewer. The retained attempt is FAIL with redacted diagnostics;
