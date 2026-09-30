@@ -1466,6 +1466,9 @@ where
                     &[],
                     "clean logout",
                 )?;
+                if !boundary.clean_logout_request_submitted() {
+                    return Err(DiscoveryError::Boundary);
+                }
                 wait_for_logout_complete(
                     transport,
                     clock,
@@ -4243,7 +4246,38 @@ mod tests {
             [CMSG_LOGOUT_REQUEST, CMSG_FORCE_MOVE_ROOT_ACK]
         );
         assert!(frames[0].1.is_empty());
+        assert!(client.drain_events().iter().any(|event| matches!(
+            event.kind,
+            crate::ClientEventKind::CleanLogoutRequestSubmitted
+        )));
         assert_eq!(client.snapshot().movement_proof, None);
+    }
+
+    #[test]
+    fn incomplete_clean_logout_write_cannot_publish_submission() {
+        let key = login_session_key();
+        let (client, mut boundary) = new_boundary(config().identity().clone()).unwrap();
+        client.send_control(ControlCommand::CleanLogout).unwrap();
+        let mut transport = PartialFailureTransport {
+            writes: Arc::new(Mutex::new(Vec::new())),
+            calls: 0,
+        };
+        let result = run_live_movement_loop(
+            &mut boundary,
+            &mut transport,
+            &mut FixedClock::default(),
+            client_protocol::IncrementalWorldServerDecoder::new(&key),
+            &mut WorldClientStream::new(&key),
+            WorldPose::origin(0),
+            1,
+            7.0,
+            None,
+        );
+        assert!(result.is_err());
+        assert!(!client.drain_events().iter().any(|event| matches!(
+            event.kind,
+            crate::ClientEventKind::CleanLogoutRequestSubmitted
+        )));
     }
 
     #[test]

@@ -562,6 +562,9 @@ fn format_event_tail(view: &DiagnosticView) -> String {
             ),
             ClientEventKind::PoseObserved { source, .. } => format!("pose observed / {source:?}"),
             ClientEventKind::MovementSubmitted { .. } => "movement submitted".to_owned(),
+            ClientEventKind::CleanLogoutRequestSubmitted => {
+                "clean logout request submitted".to_owned()
+            }
             ClientEventKind::ScriptedCorrection { .. } => "scripted correction target".to_owned(),
             ClientEventKind::RemoteAvatar { change } => match change {
                 client_session::RemoteAvatarChange::Created { id, .. } => {

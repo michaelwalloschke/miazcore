@@ -57,6 +57,16 @@ remaining exit evidence is the interactive reset-scoped macOS run, including
 its required manual checkpoints and real dual-window ScreenCaptureKit capture.
 ## Comments
 
+- 2026-09-30: Full-ticket review from `743f64e^` through `877cac3` found no
+  remaining code blockers after schema/capture/cleanup and checkpoint fixes;
+  `scripts/check.sh` and Swift typechecking passed. New live attempt
+  `20260930T114853Z-877cac3aa360` passed Ready, A-turn, B-turn and Snap manual
+  checks plus pixel-validated capture, but failed the Pair B removal deadline.
+  Its retained summary is FAIL with reaped children and passed recovery health;
+  runtime and lock were removed. Inspection identified an early shutdown ACK
+  at queue admission rather than complete logout write. The correction is
+  regression-tested at the transport and Bevy command boundaries; no deadline
+  was widened and no automatic second live attempt was started.
 - 2026-09-30: Live attempt `20260930T105839Z-964781455269` reached
   machine PASS after all five reviewer checkpoints, serial A-to-B/B-to-A
   turns, exact two-window ScreenCaptureKit capture, semantic Pair B removal,

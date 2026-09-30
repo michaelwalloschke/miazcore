@@ -396,6 +396,10 @@ impl WorkerBoundary {
         self.publish(ClientEventKind::MovementSubmitted { pose, stopped })
     }
 
+    pub(crate) fn clean_logout_request_submitted(&mut self) -> bool {
+        self.publish(ClientEventKind::CleanLogoutRequestSubmitted)
+    }
+
     /// Publish a scripted correction target without mutating realm-observed
     /// truth.  The retained wire protocol deliberately has no correction
     /// decoder in this slice.

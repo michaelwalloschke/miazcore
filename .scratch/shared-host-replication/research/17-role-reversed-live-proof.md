@@ -175,6 +175,9 @@ path; no review phase replays a turn or starts another pair.
 After both turns, both live windows remain open long enough for capture. The
 parent then asks only Pair B for clean shutdown. Pair A must record matching
 `Removed` within `19,760 ms` from Pair B's acknowledged shutdown request.
+This acknowledgement follows the session worker's complete logout-request
+write, not admission to the control queue. A partial or failed write cannot
+start this clock. It is still not a claim of Realm logout acceptance.
 Pair A's later shutdown is settlement only: no second removal claim, peer
 reconnect, or third observer is introduced.
 

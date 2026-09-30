@@ -363,8 +363,22 @@ fn drive_proof_controls(
     if state.terminal != TerminalState::Active {
         return;
     }
+    if let Some(accepted) = state.pending
+        && accepted.command == Command::RequestCleanShutdown
+        && proof_ingress.0.iter().any(|event| {
+            event.sequence > state.last_event_sequence
+                && matches!(event.kind, ClientEventKind::CleanLogoutRequestSubmitted)
+        })
+    {
+        state.acknowledge(accepted);
+    }
     if state.shutdown_requested && view.snapshot().phase == ClientPhase::Offline {
-        state.terminal = TerminalState::Offline;
+        state.terminal = if state.pending.is_none() {
+            TerminalState::Offline
+        } else {
+            state.failure_category = Some("proof-control");
+            TerminalState::Failed
+        };
         return;
     }
     if matches!(view.snapshot().phase, ClientPhase::Failed(_)) {
@@ -519,7 +533,7 @@ fn drive_proof_controls(
                 return;
             }
             state.shutdown_requested = true;
-            state.acknowledge(accepted);
+            state.pending = Some(accepted);
         }
     }
 }
@@ -905,6 +919,81 @@ mod tests {
             matches!(app.world().resource::<crate::remote_avatar::RemoteAvatarPresentation>().state,
             crate::remote_avatar::RemoteAvatarPresentationState::Present { realm_observed_pose, rendered_pose, .. }
             if realm_observed_pose == observed && rendered_pose == observed)
+        );
+    }
+
+    #[test]
+    fn clean_shutdown_acknowledgement_waits_for_complete_logout_write() {
+        struct ShutdownSession(client_session::ClientSnapshot);
+        impl crate::DiagnosticSession for ShutdownSession {
+            fn snapshot(&self) -> client_session::ClientSnapshot {
+                self.0.clone()
+            }
+            fn drain_events(&self) -> Vec<client_session::ClientEvent> {
+                Vec::new()
+            }
+            fn send_control(
+                &self,
+                command: client_session::ControlCommand,
+            ) -> Result<(), client_session::BoundaryError> {
+                assert_eq!(command, client_session::ControlCommand::CleanLogout);
+                Ok(())
+            }
+            fn publish_movement_intent(
+                &self,
+                _: client_session::MovementIntent,
+            ) -> Result<(), client_session::BoundaryError> {
+                panic!("shutdown must not publish movement");
+            }
+            fn diagnostic_mode(&self) -> crate::DiagnosticMode {
+                crate::DiagnosticMode::LiveEntry
+            }
+        }
+        let root = temporary_directory("shutdown-write-ack");
+        let directory = root.join(".scratch/attempt-1/pair-b");
+        fs::create_dir_all(&directory).unwrap();
+        restrict_directory(&directory);
+        write_admission(&directory, "pair-b");
+        let config = SharedHostProofConfig::admit(&root, "pair-b", directory.clone()).unwrap();
+        let mut state = super::SharedHostProofState::new(config);
+        state.entry_requested = true;
+        fs::write(
+            directory.join("command.json"),
+            r#"{"revision":1,"command":"request-clean-shutdown"}"#,
+        )
+        .unwrap();
+        let identity = client_session::SanitizedIdentity::new(1, "Realm", "Local", 12_340).unwrap();
+        let mut snapshot = client_session::ClientSnapshot::offline(identity);
+        snapshot.phase = client_session::ClientPhase::MovementReady;
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(crate::SessionBridge::new(ShutdownSession(snapshot)))
+            .init_resource::<crate::DiagnosticView>()
+            .init_resource::<crate::bridge::ProofEventIngress>()
+            .init_resource::<crate::remote_avatar::RemoteAvatarPresentation>()
+            .insert_resource(state)
+            .add_systems(bevy::prelude::Update, super::drive_proof_controls);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<super::SharedHostProofState>()
+                .acknowledged
+                .is_none()
+        );
+        app.world_mut()
+            .resource_mut::<crate::bridge::ProofEventIngress>()
+            .0
+            .push(client_session::ClientEvent {
+                sequence: 1,
+                kind: client_session::ClientEventKind::CleanLogoutRequestSubmitted,
+            });
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<super::SharedHostProofState>()
+                .acknowledged
+                .unwrap()
+                .command,
+            Command::RequestCleanShutdown
         );
     }
 

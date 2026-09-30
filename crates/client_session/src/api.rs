@@ -641,6 +641,8 @@ pub enum ClientEventKind {
         pose: WorldPose,
         stopped: bool,
     },
+    /// The complete clean-logout request was written, not merely queued.
+    CleanLogoutRequestSubmitted,
     ScriptedCorrection {
         target: CorrectionTarget,
     },
