@@ -36,6 +36,7 @@ fixture() {
   local path="$1"
   mkdir -p "$path"/{.scratch/learning-client,infra/azerothcore/fixtures,artifacts/shared-host-replication,scripts,bin,target/debug}
   cp "$proof" "$path/scripts/role-reversed-replication-proof.py"
+  cp "$root/scripts/validate-compositor-png.py" "$path/scripts/validate-compositor-png.py"
   printf 'fixture provenance a\n' >"$path/infra/azerothcore/fixtures/reference-pair-a-character.pdump.sha256"
   printf 'fixture provenance b\n' >"$path/infra/azerothcore/fixtures/reference-pair-b-character.pdump.sha256"
   printf 'services:\n  realm:\n    image: test@sha256:deadbeef\n' >"$path/infra/azerothcore/compose.yaml"
@@ -78,6 +79,7 @@ while True:
  try: command=json.loads(command_path.read_text())
  except json.JSONDecodeError: continue
  if command['revision']==revision: time.sleep(.005); continue
+ events=json.loads((directory/'sidecar.json').read_text())['events']
  revision=command['revision']; kind=command['command']
  if kind=='perform-role-turn':
   other=directory.parent/peer/'sidecar.json'
@@ -94,6 +96,7 @@ while True:
   value=json.loads(other.read_text()); value['events'].append({'sequence':len(value['events'])+1,'kind':'remote-updated','remote':{'guid':guid,'realm_observed_pose':stopped if os.environ.get('FAKE_SEMANTIC_MISMATCH') != '1' else pose,'fault_category':None},'submitted':None}); write_other(other,value)
  elif kind=='show-projection-snap': write(sidecar(events,revision,kind,snap=True))
  elif kind=='request-clean-shutdown':
+  with (directory.parents[4]/'shutdown-received').open('a') as log: log.write(profile+'\n')
   write(sidecar(events,revision,kind,offline=True))
   other=directory.parent/peer/'sidecar.json'
   for _ in range(200):
@@ -107,11 +110,26 @@ PY
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "${FAKE_CAPTURE_FAIL:-0}" != 1 ]] || exit 1
-python3 - "$1" <<'PY'
-import pathlib, sys
-pathlib.Path(sys.argv[1]).write_bytes(b'\0' * 255 + b'\xff')
+python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json, os, pathlib, signal, struct, sys, time, zlib
+def chunk(kind, data):
+ return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+mode=os.environ.get('FAKE_CAPTURE_MODE','valid')
+color=b'\0\0\0' if mode=='black' else b'\x40\x80\x80'
+row=b'\0'+color*2048
+if mode=='half-black': row=b'\0'+b'\0\0\0'*1024+color*1024
+if mode=='near-empty': row=b'\0'+color+b'\0\0\0'*2047
+data=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2048,720,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(row*720,0))+chunk(b'IEND',b'')
+if mode=='empty': data=b''
+if mode=='nonpng': data=b'\0'*255+b'\xff'
+pathlib.Path(sys.argv[1]).write_bytes(data)
+windows=[{'profile':profile,'pid':int(pid),'window_id':index,'title':f'Miazcore — Diagnostic World — PAIR {letter}','width':1024,'height':720} for index,(profile,pid,letter) in enumerate(zip(('pair-a','pair-b'),sys.argv[3:5],('A','B')),1)]
+if mode=='duplicate': windows[1]['window_id']=1
+if mode=='wrong-title': windows[1]['title']='another window'
+if mode=='dimensions': windows[1]['width']=1025
+if mode=='exit-race': os.kill(int(sys.argv[4]),signal.SIGTERM); time.sleep(.05)
+pathlib.Path(sys.argv[2]).write_text(json.dumps({'schema':'miazcore.pair-window-capture.v1','backend':'ScreenCaptureKit','windows':windows}))
 PY
-printf '{"schema":"miazcore.pair-window-capture.v1","backend":"ScreenCaptureKit","windows":[{"profile":"pair-a","pid":%s,"window_id":1,"title":"Miazcore — Diagnostic World — PAIR A","width":1,"height":1},{"profile":"pair-b","pid":%s,"window_id":2,"title":"Miazcore — Diagnostic World — PAIR B","width":1,"height":1}]}' "$3" "$4" >"$2"
 EOF
   chmod +x "$path/infra/azerothcore/realm" "$path/bin/cargo" "$path/bin/rustc" "$path/target/debug/learning_client" "$path/scripts/fake-capture"
   git -C "$path" init -q; git -C "$path" config user.email test@example.invalid; git -C "$path" config user.name test; git -C "$path" add .; git -C "$path" commit -qm fixture
@@ -125,6 +143,48 @@ run_proof() {
 success="$tmp/success"; fixture "$success"; run_proof "$success"
 attempt="$(find "$success/artifacts/shared-host-replication/attempts" -mindepth 1 -maxdepth 1 -type d)"
 [[ -f "$attempt/machine-provenance.json" ]] || fail "success lacks provenance"
+python3 - "$attempt" "$proof" <<'PY'
+import hashlib, importlib.util, json, pathlib, sys, tempfile
+root=pathlib.Path(sys.argv[1])
+contracts={
+ 'versions': {'schema','candidate_sha','host','rust','realm','fixtures'},
+ 'commands': {'schema','commands'},
+ 'turns': {'schema','attempt_id','turns'},
+ 'capture': {'schema','attempt_id','candidate_sha','capture_sha256','backend','timestamp','windows','dimensions'},
+ 'machine-provenance': {'schema','attempt_id','candidate_sha','realm','machine_result','subject_files','subject_files_sha256'},
+}
+for name,keys in contracts.items():
+ value=json.loads((root/f'{name}.json').read_text())
+ assert set(value)==keys, (name,'canonical keys')
+ assert value['schema']==f'miazcore.shared-host-replication-{name}.v1', (name,'canonical schema')
+capture=json.loads((root/'capture.json').read_text())
+assert set(capture['dimensions'])=={'width','height'}
+assert all(set(row)=={'profile','pid','window_id','title'} for row in capture['windows'])
+turns=json.loads((root/'turns.json').read_text())['turns']
+assert [row['revision'] for row in turns]==[1,1]
+assert all(row['created_sequence'] < row['first_sequence'] < row['terminal_sequence'] for row in turns)
+assert all(0 <= row['first_observed_ns']-row['watermark_ns'] <= 331_000_000 for row in turns)
+assert all(0 <= row['terminal_observed_ns']-row['watermark_ns'] <= 508_000_000 for row in turns)
+assert turns[0]['removal'] is None and turns[1]['removal']['sequence'] > turns[1]['terminal_sequence']
+assert 0 <= turns[1]['removal']['observed_ns']-turns[1]['removal']['acknowledged_ns'] <= 19_760_000_000
+provenance=json.loads((root/'machine-provenance.json').read_text())
+subjects=provenance['subject_files']
+assert list(subjects)==sorted(['candidate_sha','versions.json','commands.json','pair-a/sidecar.json','pair-b/sidecar.json','turns.json','capture.png','capture.json'])
+assert all(hashlib.sha256((root/name).read_bytes()).hexdigest()==digest for name,digest in subjects.items())
+assert hashlib.sha256(json.dumps(subjects,sort_keys=True).encode()).hexdigest()==provenance['subject_files_sha256']
+assert all((root/name).stat().st_mode & 0o222 == 0 for name in [*subjects,'machine-provenance.json'])
+spec=importlib.util.spec_from_file_location('role_proof_sidecar_test',sys.argv[2])
+module=importlib.util.module_from_spec(spec); sys.modules[spec.name]=module; spec.loader.exec_module(module)
+with tempfile.TemporaryDirectory() as directory:
+ path=pathlib.Path(directory)/'sidecar.json'
+ for coordinate in (float('inf'), float('-inf'), float('nan'), True):
+  sidecar=json.loads((root/'pair-a/sidecar.json').read_text())
+  sidecar['entry_anchor']['east']=coordinate
+  path.write_text(json.dumps(sidecar))
+  try: module.read_sidecar(path,'pair-a',sidecar['attempt_id'])
+  except module.ProofFailure: pass
+  else: raise AssertionError('invalid coordinate accepted')
+PY
 rg -q '"machine_result": "PASS"' "$attempt/machine-summary.json" || fail "success was not PASS"
 [[ ! -e "$success/.scratch/learning-client/.realm-test.lock" ]] || fail "success retained lock"
 [[ ! -d "$success/.scratch/shared-host-replication/runtime"/* ]] || fail "success retained runtime controls"
@@ -141,6 +201,12 @@ rg -q '"machine_result": "FAIL"' "$failed_attempt/machine-summary.json" || fail 
 [[ ! -f "$failed_attempt/machine-provenance.json" ]] || fail "failure wrote provenance"
 [[ ! -e "$capture_failure/.scratch/learning-client/.realm-test.lock" ]] || fail "recoverable capture failure retained lock"
 [[ "$(rg -c '^reset-state$' "$capture_failure/realm-calls")" == 2 ]] || fail "failure did not recover exactly once"
+[[ "$(wc -l < "$capture_failure/shutdown-received" | tr -d ' ')" == 2 ]] || fail "responsive children did not receive clean shutdown"
+python3 - "$capture_failure/realm-calls" <<'PY'
+import pathlib, sys
+calls=pathlib.Path(sys.argv[1]).read_text().splitlines()
+assert calls==['preflight','reset-state','health','wait-character-offline','reset-state','health'], calls
+PY
 
 mismatch="$tmp/mismatch"; fixture "$mismatch"
 if FAKE_SEMANTIC_MISMATCH=1 run_proof "$mismatch"; then fail "semantic mismatch was accepted"; fi
@@ -159,3 +225,9 @@ if FAKE_DELAY_TERMINAL=.6 run_proof "$late_terminal"; then fail "late terminal o
 
 bad_ack="$tmp/bad-ack"; fixture "$bad_ack"
 if FAKE_BAD_ACK=1 run_proof "$bad_ack"; then fail "wrong command acknowledgement was accepted"; fi
+
+for mode in nonpng empty black half-black near-empty duplicate wrong-title dimensions exit-race; do
+  invalid="$tmp/capture-$mode"; fixture "$invalid"
+  if FAKE_CAPTURE_MODE="$mode" run_proof "$invalid"; then fail "$mode capture was accepted"; fi
+  [[ "$(rg -c '^reset-state$' "$invalid/realm-calls")" == 2 ]] || fail "$mode capture did not recover exactly once"
+done

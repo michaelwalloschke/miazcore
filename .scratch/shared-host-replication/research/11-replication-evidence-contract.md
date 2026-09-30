@@ -75,6 +75,22 @@ RFC-3339 string. Nested command, version, event, terminal, and turn objects
 are versioned closed records owned by their stated file schema; no consumer may
 accept an unknown key.
 
+The machine writer's nested v1 records are closed as follows:
+
+- `versions.host`: `os`; `versions.realm`: `image_identity, topology`;
+  `versions.fixtures`: `pair_digest`. `rust` is the toolchain version string.
+- Each accepted command: `profile, revision, command, watermark_ns, acknowledged`.
+  `acknowledged` is always `true`; revisions increase per profile.
+- Each turn: `mover, observer, revision, created_sequence, watermark_ns,
+  first_observed_ns, terminal_observed_ns, first_sequence, terminal_sequence,
+  submitted_pose, realm_observed_pose, removal`. Observation timestamps are
+  controller monotonic nanoseconds, not Realm timestamps. Sequence references
+  belong to the observer sidecar. `removal` is `null` for A's turn and
+  `acknowledged_ns, observed_ns, sequence` for B's subsequent clean logout.
+- The provenance `realm` equals `versions.realm`. `subject_files_sha256` hashes
+  the UTF-8 serialization of `subject_files` using Python's
+  `json.dumps(subject_files, sort_keys=True)` (default separators).
+
 `commands.json` records the accepted parent command ledger and argv tokens only for repository-owned commands; it
 contains no environment, endpoint override, credential path, account, secret,
 or arbitrary child command. `versions.json` records the Rust/toolchain/host,

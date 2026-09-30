@@ -15,8 +15,8 @@ def fail(message: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit(f"usage: {sys.argv[0]} <capture.png>")
+    if len(sys.argv) not in {2, 3}:
+        raise SystemExit(f"usage: {sys.argv[0]} <capture.png> [pair-a-width]")
     image = pathlib.Path(sys.argv[1])
     if not image.is_file() or image.stat().st_size < 100_000:
         fail("screenshot is implausibly small")
@@ -48,12 +48,18 @@ def main() -> None:
     pixels = data[offset:]
     if len(pixels) < row_bytes * height:
         fail("screenshot bitmap pixel data is truncated")
-    if not any(
-        any(pixels[row * row_bytes + column * bytes_per_pixel + channel] > 8 for channel in range(3))
-        for row in range(height)
-        for column in range(width)
-    ):
-        fail("screenshot is all black")
+    split = int(sys.argv[2]) if len(sys.argv) == 3 else width
+    if not 0 < split <= width or (len(sys.argv) == 3 and split == width):
+        fail("Pair window split is invalid")
+    regions = [(0, split)] + ([(split, width)] if split < width else [])
+    for left, right in regions:
+        lit = sum(
+            max(pixels[row * row_bytes + column * bytes_per_pixel:row * row_bytes + column * bytes_per_pixel + 3]) > 8
+            for row in range(height)
+            for column in range(left, right)
+        )
+        if lit < (right - left) * height // 100:
+            fail("screenshot window is black or near-empty")
 
 
 if __name__ == "__main__":
