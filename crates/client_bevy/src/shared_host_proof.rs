@@ -481,7 +481,11 @@ fn drive_proof_controls(
         generation: command.generation,
     };
     match accepted.command {
-        Command::Idle => state.acknowledge(accepted),
+        Command::Idle => {
+            remote_avatar.restore_scripted_projection_snap();
+            state.projection_snap_restore_at = None;
+            state.acknowledge(accepted);
+        }
         Command::PerformRoleTurn => {
             if state.role_turn_completed
                 || view.snapshot().phase != ClientPhase::MovementReady
@@ -830,6 +834,78 @@ mod tests {
         let settings = app.world().resource::<bevy::winit::WinitSettings>();
         assert_eq!(settings.focused_mode, bevy::winit::UpdateMode::Continuous);
         assert_eq!(settings.unfocused_mode, bevy::winit::UpdateMode::Continuous);
+    }
+
+    #[test]
+    fn idle_acknowledgement_restores_projection_before_capture() {
+        struct NoMovementSession(client_session::ClientSnapshot);
+        impl crate::DiagnosticSession for NoMovementSession {
+            fn snapshot(&self) -> client_session::ClientSnapshot {
+                self.0.clone()
+            }
+            fn drain_events(&self) -> Vec<client_session::ClientEvent> {
+                Vec::new()
+            }
+            fn send_control(
+                &self,
+                _: client_session::ControlCommand,
+            ) -> Result<(), client_session::BoundaryError> {
+                panic!("idle must not publish a control");
+            }
+            fn publish_movement_intent(
+                &self,
+                _: client_session::MovementIntent,
+            ) -> Result<(), client_session::BoundaryError> {
+                panic!("idle must not publish movement");
+            }
+            fn diagnostic_mode(&self) -> crate::DiagnosticMode {
+                crate::DiagnosticMode::LiveEntry
+            }
+        }
+        let root = temporary_directory("snap-restoration");
+        let directory = root.join(".scratch/attempt-1/pair-a");
+        fs::create_dir_all(&directory).unwrap();
+        restrict_directory(&directory);
+        write_admission(&directory, "pair-a");
+        let config = SharedHostProofConfig::admit(&root, "pair-a", directory.clone()).unwrap();
+        let mut state = super::SharedHostProofState::new(config);
+        state.entry_requested = true;
+        state.projection_snap_restore_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_mins(1));
+        fs::write(
+            directory.join("command.json"),
+            r#"{"revision":1,"command":"idle"}"#,
+        )
+        .unwrap();
+        let identity = client_session::SanitizedIdentity::new(1, "Realm", "Local", 12_340).unwrap();
+        let mut snapshot = client_session::ClientSnapshot::offline(identity);
+        snapshot.phase = client_session::ClientPhase::MovementReady;
+        let id = client_session::RemoteAvatarId::from_realm_guid(7).unwrap();
+        let observed = client_session::WorldPose::origin(0);
+        let mut remote = crate::remote_avatar::RemoteAvatarPresentation::default();
+        remote.state = crate::remote_avatar::RemoteAvatarPresentationState::Present {
+            id,
+            realm_observed_pose: observed,
+            rendered_pose: observed,
+            smooth: false,
+        };
+        assert!(remote.show_scripted_projection_snap());
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(crate::SessionBridge::new(NoMovementSession(snapshot)))
+            .init_resource::<crate::DiagnosticView>()
+            .init_resource::<crate::bridge::ProofEventIngress>()
+            .insert_resource(remote)
+            .insert_resource(state)
+            .add_systems(bevy::prelude::Update, super::drive_proof_controls);
+        app.update();
+        let state = app.world().resource::<super::SharedHostProofState>();
+        assert_eq!(state.acknowledged.unwrap().command, Command::Idle);
+        assert!(state.projection_snap_restore_at.is_none());
+        assert!(
+            matches!(app.world().resource::<crate::remote_avatar::RemoteAvatarPresentation>().state,
+            crate::remote_avatar::RemoteAvatarPresentationState::Present { realm_observed_pose, rendered_pose, .. }
+            if realm_observed_pose == observed && rendered_pose == observed)
+        );
     }
 
     #[test]

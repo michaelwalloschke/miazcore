@@ -229,16 +229,39 @@ def wait_for(predicate: Any, deadline_ns: int, message: str, *, absolute: bool =
     raise ProofFailure(message)
 
 
-def review(label: str) -> None:
+def check_review_children(attempt: Attempt) -> None:
+    for profile, process in attempt.processes.items():
+        sidecar = read_sidecar(attempt.sidecar(profile), profile, attempt.attempt_id)
+        if sidecar["terminal"]["state"] == "failed" or any(event["kind"] == "remote-faulted" for event in sidecar["events"]):
+            raise ProofFailure("review child fault")
+        expected_offline = sidecar["terminal"]["state"] == "offline" and any(
+            row["profile"] == profile and row["command"] == "request-clean-shutdown" and row.get("acknowledged") is True
+            for row in attempt.commands
+        )
+        if process.poll() is not None and not expected_offline:
+            raise ProofFailure("review child exited")
+        if not sidecar["movement_ready"] and not expected_offline:
+            raise ProofFailure("review child lost MovementReady")
+
+
+def review(label: str, attempt: Attempt) -> None:
+    check_review_children(attempt)
     if os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER") == "1": return
     if not sys.stdin.isatty(): raise ProofFailure(f"{label} requires an interactive reviewer")
     timeout = int(os.environ.get("MIAZCORE_ROLE_PROOF_REVIEW_TIMEOUT_SECONDS", "600"))
     if timeout < 1: raise ProofFailure("manual review timeout is invalid")
     print(f"{label}: inspect the two Diagnostic World windows, type PASS to continue within {timeout}s: ", end="", flush=True)
-    if not select.select([sys.stdin], [], [], timeout)[0]:
-        raise ProofFailure(f"{label} timed out")
-    if sys.stdin.readline().strip() != "PASS":
-        raise ProofFailure(f"{label} rejected")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check_review_children(attempt)
+        ready = select.select([sys.stdin], [], [], min(.1, max(0, deadline - time.monotonic())))[0]
+        check_review_children(attempt)
+        if ready:
+            if time.monotonic() >= deadline: break
+            if sys.stdin.readline().strip() != "PASS":
+                raise ProofFailure(f"{label} rejected")
+            return
+    raise ProofFailure(f"{label} timed out")
 
 
 def write_command(attempt: Attempt, profile: str, revision: int, command: str) -> int:
@@ -361,7 +384,10 @@ def seal_attempt(directory: Path) -> None:
 
 
 def versions(candidate: str) -> dict[str, Any]:
-    rust = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False).stdout.strip()
+    rust_result = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False)
+    rust = rust_result.stdout.strip()
+    if rust_result.returncode != 0 or not rust:
+        raise ProofFailure("Rust version collection failed")
     pair = ROOT / "infra/azerothcore/fixtures"
     fixture_digest = hashlib.sha256((sha256(pair / "reference-pair-a-character.pdump.sha256") + sha256(pair / "reference-pair-b-character.pdump.sha256")).encode()).hexdigest()
     images = [line.split("image:", 1)[1].strip() for line in (ROOT / "infra/azerothcore/compose.yaml").read_text().splitlines() if "image:" in line]
@@ -431,18 +457,20 @@ def main() -> int:
         if len({process.pid for process in attempt.processes.values()}) != 2: raise ProofFailure("Pair child identity collision")
         print("[role-proof] waiting for both Pair clients to reach MovementReady", flush=True)
         validate_ready(attempt)
-        review("ManualReadyReview")
+        review("ManualReadyReview", attempt)
         # Let both just-entered render/event loops settle before the measured
         # command watermark; turn deadlines themselves remain unchanged.
         time.sleep(2)
         turns = [run_turn(attempt, "pair-a", "pair-b", 1)]
-        review("ManualAReview")
+        review("ManualAReview", attempt)
         turns.append(run_turn(attempt, "pair-b", "pair-a", 1))
-        review("ManualBReview")
+        review("ManualBReview", attempt)
         write_command(attempt, "pair-a", 2, "show-projection-snap")
         snap = wait_ack(attempt, "pair-a", 2, "show-projection-snap")
         if not snap["terminal"]["projection_snap_acknowledged"]: raise ProofFailure("projection snap acknowledgement missing")
-        review("ManualSnapReview")
+        review("ManualSnapReview", attempt)
+        write_command(attempt, "pair-a", 3, "idle")
+        wait_ack(attempt, "pair-a", 3, "idle")
         capture = os.environ.get("MIAZCORE_ROLE_PROOF_CAPTURE", str(ROOT / "scripts/macos-pair-window-capture.sh"))
         run_capture([capture, str(attempt_dir / "capture.png"), str(attempt_dir / "capture.json"), str(attempt.processes["pair-a"].pid), str(attempt.processes["pair-b"].pid)])
         bind_capture(attempt_dir / "capture.png", attempt_dir / "capture.json", attempt_id, candidate, attempt.processes)
@@ -452,9 +480,9 @@ def main() -> int:
         removal = wait_for(lambda: event_after(read_sidecar(attempt.sidecar("pair-a"), "pair-a", attempt_id), 0, "remote-removed", read_sidecar(attempt.sidecar("pair-b"), "pair-b", attempt_id)["guid"]), removal_acknowledged_ns + REMOVAL_NS, "Pair B removal deadline exceeded", absolute=True)
         removal_observed_ns = time.monotonic_ns()
         if removal_observed_ns > removal_acknowledged_ns + REMOVAL_NS: raise ProofFailure("Pair B removal deadline exceeded")
-        review("ManualRemovalReview")
-        write_command(attempt, "pair-a", 3, "request-clean-shutdown")
-        wait_ack(attempt, "pair-a", 3, "request-clean-shutdown")
+        review("ManualRemovalReview", attempt)
+        write_command(attempt, "pair-a", 4, "request-clean-shutdown")
+        wait_ack(attempt, "pair-a", 4, "request-clean-shutdown")
         wait_for(lambda: all(read_sidecar(attempt.sidecar(profile), profile, attempt_id)["terminal"]["state"] == "offline" for profile in PROFILES) or None, 60_000_000_000, "Pair offline settlement timed out")
         final_a = read_sidecar(attempt.sidecar("pair-a"), "pair-a", attempt_id)
         final_b = read_sidecar(attempt.sidecar("pair-b"), "pair-b", attempt_id)

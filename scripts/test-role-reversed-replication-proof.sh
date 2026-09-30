@@ -53,6 +53,8 @@ exit 0
 EOF
   cat >"$path/bin/rustc" <<'EOF'
 #!/usr/bin/env bash
+[[ "${FAKE_RUST_FAIL:-0}" != 1 ]] || exit 1
+[[ "${FAKE_RUST_EMPTY:-0}" != 1 ]] || exit 0
 echo 'rustc fake'
 EOF
   cat >"$path/target/debug/learning_client" <<'PY'
@@ -144,7 +146,8 @@ success="$tmp/success"; fixture "$success"; run_proof "$success"
 attempt="$(find "$success/artifacts/shared-host-replication/attempts" -mindepth 1 -maxdepth 1 -type d)"
 [[ -f "$attempt/machine-provenance.json" ]] || fail "success lacks provenance"
 python3 - "$attempt" "$proof" <<'PY'
-import hashlib, importlib.util, json, pathlib, sys, tempfile
+import hashlib, importlib.util, json, os, pathlib, sys, tempfile
+from types import SimpleNamespace
 root=pathlib.Path(sys.argv[1])
 contracts={
  'versions': {'schema','candidate_sha','host','rust','realm','fixtures'},
@@ -157,6 +160,12 @@ for name,keys in contracts.items():
  value=json.loads((root/f'{name}.json').read_text())
  assert set(value)==keys, (name,'canonical keys')
  assert value['schema']==f'miazcore.shared-host-replication-{name}.v1', (name,'canonical schema')
+commands=json.loads((root/'commands.json').read_text())['commands']
+assert [(row['profile'],row['revision'],row['command']) for row in commands]==[
+ ('pair-a',1,'perform-role-turn'),('pair-b',1,'perform-role-turn'),
+ ('pair-a',2,'show-projection-snap'),('pair-a',3,'idle'),
+ ('pair-b',2,'request-clean-shutdown'),('pair-a',4,'request-clean-shutdown')]
+assert all(row['acknowledged'] is True for row in commands)
 capture=json.loads((root/'capture.json').read_text())
 assert set(capture['dimensions'])=={'width','height'}
 assert all(set(row)=={'profile','pid','window_id','title'} for row in capture['windows'])
@@ -184,6 +193,35 @@ with tempfile.TemporaryDirectory() as directory:
   try: module.read_sidecar(path,'pair-a',sidecar['attempt_id'])
   except module.ProofFailure: pass
   else: raise AssertionError('invalid coordinate accepted')
+with tempfile.TemporaryDirectory() as directory:
+ runtime=pathlib.Path(directory)
+ attempt=module.Attempt('review-test',runtime,runtime)
+ for profile in module.PROFILES:
+  (runtime/profile).mkdir()
+  sidecar=json.loads((root/profile/'sidecar.json').read_text())
+  sidecar['attempt_id']='review-test'; sidecar['movement_ready']=True
+  sidecar['terminal'].update(state='active',failure_category=None,acknowledged_revision=None,command_result=None)
+  sidecar['events']=[row for row in sidecar['events'] if row['kind']=='remote-created']
+  (runtime/profile/'sidecar.json').write_text(json.dumps(sidecar))
+  attempt.processes[profile]=SimpleNamespace(pid=1 if profile=='pair-a' else 2,poll=lambda:None)
+ original_stdin,original_select=module.sys.stdin,module.select.select
+ module.sys.stdin=SimpleNamespace(isatty=lambda:True,readline=lambda:'PASS\n')
+ try:
+  for mode in ('exit','fault'):
+   attempt.processes['pair-a'].poll=lambda:None
+   def fail_during_review(*args):
+    if mode=='exit': attempt.processes['pair-a'].poll=lambda:1
+    else:
+     path=runtime/'pair-a/sidecar.json'; sidecar=json.loads(path.read_text())
+     sidecar['terminal'].update(state='failed',failure_category='transport')
+     path.write_text(json.dumps(sidecar))
+    return ([module.sys.stdin],[],[])
+   module.select.select=fail_during_review
+   try: module.review('ManualReadyReview',attempt)
+   except module.ProofFailure as error: assert ('child exited' if mode=='exit' else 'child fault') in str(error)
+   else: raise AssertionError('child failure during review accepted')
+ finally:
+  module.sys.stdin=original_stdin; module.select.select=original_select
 PY
 rg -q '"machine_result": "PASS"' "$attempt/machine-summary.json" || fail "success was not PASS"
 [[ ! -e "$success/.scratch/learning-client/.realm-test.lock" ]] || fail "success retained lock"
@@ -231,3 +269,10 @@ for mode in nonpng empty black half-black near-empty duplicate wrong-title dimen
   if FAKE_CAPTURE_MODE="$mode" run_proof "$invalid"; then fail "$mode capture was accepted"; fi
   [[ "$(rg -c '^reset-state$' "$invalid/realm-calls")" == 2 ]] || fail "$mode capture did not recover exactly once"
 done
+
+no_version="$tmp/no-version"; fixture "$no_version"
+if FAKE_RUST_FAIL=1 run_proof "$no_version"; then fail "failed version collection was accepted"; fi
+[[ ! -e "$no_version/realm-calls" ]] || fail "failed version collection mutated Realm"
+empty_version="$tmp/empty-version"; fixture "$empty_version"
+if FAKE_RUST_EMPTY=1 run_proof "$empty_version"; then fail "empty version collection was accepted"; fi
+[[ ! -e "$empty_version/realm-calls" ]] || fail "empty version collection mutated Realm"

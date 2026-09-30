@@ -25,9 +25,12 @@ func capturePair() async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
     var images: [(CGImage, SCWindow, String)] = []
     for (pid, title, profile) in requests {
-        guard let window = content.windows.first(where: {
+        let matchingWindows = content.windows.filter {
             $0.owningApplication?.processID == pid && $0.title == title
-        }) else { throw NSError(domain: "miazcore", code: 1, userInfo: [NSLocalizedDescriptionKey: "exact Pair window not found"]) }
+        }
+        guard matchingWindows.count == 1, let window = matchingWindows.first else {
+            throw NSError(domain: "miazcore", code: 1, userInfo: [NSLocalizedDescriptionKey: "expected exactly one matching Pair window"])
+        }
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let config = SCStreamConfiguration()
         config.width = max(1, Int(window.frame.width.rounded(.up)))

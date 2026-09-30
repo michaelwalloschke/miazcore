@@ -159,6 +159,11 @@ changes its Realm-observed pose nor claims an extra Remote Avatar event. The
 parent rejects that command at every other phase, from a mover, or without the
 expected acknowledgement. The map-context hide is deterministic/headless
 coverage only, so it cannot invalidate the required two-marker live capture.
+After `ManualSnapReview`, the parent uses the next `idle` revision as a
+restoration barrier: the child restores the unchanged Realm-observed pose and
+clears the pending restoration timer before acknowledging. The parent waits
+for that acknowledgement before invoking capture; it does not rely on the
+reviewer taking longer than the visual diagnostic timer.
 
 After B's matching semantic `Removed` arrives, `ManualRemovalReview` holds the
 still-connected Pair A window long enough for the reviewer to see `ABSENT` and
