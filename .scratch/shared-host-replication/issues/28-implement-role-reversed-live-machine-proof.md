@@ -1,7 +1,7 @@
 # Implement role-reversed live machine proof
 
 Type: implementation
-Status: claimed
+Status: resolved
 Blocked by: [Implement proof-aware Pair client boundary](27-implement-proof-aware-pair-client-boundary.md)
 
 ## Objective
@@ -31,17 +31,17 @@ and Placement Probe are healthy, and the checkout is clean.
 
 ## Acceptance
 
-1. Fake-adapter script tests cover contention, admission, child identity,
+1. [x] Fake-adapter script tests cover contention, admission, child identity,
    command ordering, deadlines, semantic mismatch, capture faults, cleanup,
    one recovery, retained lock on recovery failure, and no automatic retry.
-2. One reset-scoped live macOS run proves two distinct Metal windows, serial
+2. [x] One reset-scoped live macOS run proves two distinct Metal windows, serial
    observer-only Replicated Moves, calibrated timing/tolerance, Pair B removal
    observed by Pair A, Pair A settlement, final reset, and final Realm health.
-3. Successful output is an immutable PASS Machine Attempt with closed
+3. [x] Successful output is an immutable PASS Machine Attempt with closed
    provenance; failed attempts remain separate with redacted diagnostics.
-4. Runtime controls and attempt-only diagnostics never enter a final-bundle
+4. [x] Runtime controls and attempt-only diagnostics never enter a final-bundle
    root.
-5. Contract/behavior scripts and complete workspace check pass.
+5. [x] Contract/behavior scripts and complete workspace check pass.
 
 ## Required evidence
 
@@ -50,13 +50,26 @@ and Placement Probe are healthy, and the checkout is clean.
 
 ## Answer
 
-Implementation is in progress. The repository-owned controller, bounded Pair
-admission, semantic sidecar checks, controlled capture adapter, retained
-Machine Attempt records, and fake-adapter behavior tests are present. The
-remaining exit evidence is the interactive reset-scoped macOS run, including
-its required manual checkpoints and real dual-window ScreenCaptureKit capture.
+Implemented and accepted at code candidate
+`5ea016975f84a1a6de01f898e98611ac44740db4`. Live attempt
+`20260930T121745Z-5ea016975f84` passed all five fresh operator checkpoints,
+both serial semantic turns, exact dual-window ScreenCaptureKit capture,
+bounded Pair B removal, Offline settlement, final reset/health and reaping;
+the controller exited `0`. The immutable PASS Machine Attempt's eight hashes,
+subject digest and read-only seal were independently verified.
+
+The complete workspace check and full-ticket two-axis review passed without
+actionable blockers. See [consolidated exit evidence](../research/28-role-reversed-live-machine-proof-exit.md)
+for the retained artifact location, candidate binding and measured limits.
+Final human-bound bundle curation remains Ticket 29, not this ticket.
+
 ## Comments
 
+- 2026-09-30: Fresh candidate `5ea0169` completed attempt
+  `20260930T121745Z-5ea016975f84` with Machine PASS, terminal exit `0`, five
+  operator PASS confirmations, reaped children and final Realm health. The
+  logout-write acknowledgement correction passed the unchanged removal limit
+  at 19,654.292 ms. Exit evidence was independently audited; ticket resolved.
 - 2026-09-30: Full-ticket review from `743f64e^` through `877cac3` found no
   remaining code blockers after schema/capture/cleanup and checkpoint fixes;
   `scripts/check.sh` and Swift typechecking passed. New live attempt
