@@ -1127,6 +1127,12 @@ fn parse_remote_movement_block(
             Some(movement)
         }
     } else {
+        if update_flags & UPDATE_FLAG_POSITION != 0 {
+            let _ = cursor.packed_guid()?;
+            cursor.skip(8 * 4)?;
+        } else if update_flags & UPDATE_FLAG_STATIONARY_POSITION != 0 {
+            cursor.skip(4 * 4)?;
+        }
         None
     };
 
@@ -1148,15 +1154,6 @@ fn parse_remote_movement_block(
     if update_flags & UPDATE_FLAG_ROTATION != 0 {
         cursor.skip(8)?;
     }
-    if update_flags & UPDATE_FLAG_LIVING == 0 {
-        if update_flags & UPDATE_FLAG_POSITION != 0 {
-            let _ = cursor.packed_guid()?;
-            cursor.skip(8 * 4)?;
-        } else if update_flags & UPDATE_FLAG_STATIONARY_POSITION != 0 {
-            cursor.skip(4 * 4)?;
-        }
-    }
-
     Ok(RemoteMovementBlock {
         update_flags,
         movement,
@@ -1610,6 +1607,42 @@ mod tests {
         assert_eq!(
             decode_remote_world_trace(SMSG_DESTROY_OBJECT, &destroy).unwrap(),
             vec![RemoteWorldTraceEvent::Destroy { guid }]
+        );
+    }
+
+    #[test]
+    fn remote_decoder_consumes_nonliving_position_before_optional_fields() {
+        // Object::BuildMovementUpdate writes nonliving position before low GUID,
+        // target, transport and rotation, including in compressed updates.
+        let mut body = 1_u32.to_le_bytes().to_vec();
+        body.push(UPDATE_TYPE_CREATE_OBJECT);
+        push_packed_guid(&mut body, 99);
+        body.push(5); // game object, not a replicated player
+        let flags = UPDATE_FLAG_STATIONARY_POSITION
+            | super::UPDATE_FLAG_LOWGUID
+            | super::UPDATE_FLAG_HAS_TARGET
+            | super::UPDATE_FLAG_ROTATION;
+        body.extend_from_slice(&flags.to_le_bytes());
+        body.extend(
+            [1.0_f32, 2.0, 3.0, 0.5]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+        body.extend_from_slice(&99_u32.to_le_bytes());
+        push_packed_guid(&mut body, 0x0102_0304_0506_0708);
+        body.extend_from_slice(&0x0102_0304_0506_0708_u64.to_le_bytes());
+        body.push(0); // empty update mask
+        let mut compressed = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&body).unwrap();
+        compressed.extend_from_slice(&encoder.finish().unwrap());
+        assert!(
+            decode_remote_player_frame(&WorldServerFrame::test_complete(
+                SMSG_COMPRESSED_UPDATE_OBJECT,
+                compressed,
+            ))
+            .unwrap()
+            .is_empty()
         );
     }
 
