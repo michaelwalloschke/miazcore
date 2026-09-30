@@ -1831,14 +1831,8 @@ where
         let records = match decode_remote_player_frame(&frame) {
             Ok(records) => records,
             Err(error) => {
-                let prefix = frame
-                    .payload()
-                    .iter()
-                    .take(12)
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
                 eprintln!(
-                    "[movement-publication] remote frame decode failed opcode=0x{:04x} len={} prefix={prefix}: {error:?}",
+                    "[movement-publication] remote frame decode failed opcode=0x{:04x} len={}: {error:?}",
                     frame.opcode(),
                     frame.payload().len(),
                 );
@@ -4449,7 +4443,9 @@ mod tests {
             .split_whitespace()
             .collect::<String>()
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
     }
