@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
+import ctypes
 from datetime import datetime
 import hashlib
 import importlib.util
@@ -37,9 +40,9 @@ DEFERRALS = ['Windows runtime', 'LAN and cross-host operation', 'simultaneous mo
 HEADER_KEYS = {'schema', 'attempt_id', 'candidate_sha', 'realm', 'commands', 'deferrals', 'result'}
 SHA = re.compile(r'[0-9a-f]{64}')
 ID = re.compile(r'(\d{8}T\d{6}Z)-([0-9a-f]{12})')
-SENSITIVE = re.compile(r'password|credential|secret|cipher|session.?key|session.?material|account|raw.?frame|raw.?packet|auth.?proof',re.I)
+SENSITIVE = re.compile(r'password|credential|secret|cipher|session[_ -]?(?:key|material|token)|account|raw.?frame|raw.?packet|auth(?:entication)?[_ -]?proof',re.I)
 BLOB = re.compile(r'[A-Za-z0-9+/]{64,}={0,2}|(?:%[0-9a-f]{2}){8,}|(?:\\x[0-9a-f]{2}){8,}',re.I)
-PATH_TEXT = re.compile(r'(?:^|\s)(?:/|~[/\\]|[A-Za-z]:\\)|https?://|file://')
+PATH_TEXT = re.compile(r'[/\\]|https?://|file://')
 
 
 class Invalid(RuntimeError):
@@ -87,7 +90,15 @@ def redacted(value, key='', hash_table=False):
         require(not SENSITIVE.search(value) and not any(ord(c)<32 for c in value),'redaction')
         hash_field = key in {'image_identity','pair_digest','capture_sha256','manifest_header_sha256','manifest_files_sha256','subject_files_sha256'} or hash_table
         if hash_field: require(SHA.fullmatch(value) is not None,'hash')
-        else: require(not BLOB.search(value) and not PATH_TEXT.search(value),'redaction')
+        else:
+            require(not BLOB.search(value) and not PATH_TEXT.search(value),'redaction')
+            for token in re.findall(r'[A-Za-z0-9+_=-]{4,}',value):
+                try:
+                    decoded = base64.b64decode(token+'='*(-len(token)%4),altchars=b'-_',validate=True).decode('utf-8')
+                except (binascii.Error,UnicodeDecodeError): continue
+                require(not SENSITIVE.search(decoded) and not PATH_TEXT.search(decoded),'encoded-material')
+                if len(token)>=12:
+                    require(not decoded or not all(c.isprintable() or c.isspace() for c in decoded),'encoded-material')
 
 
 def table_digest(value):
@@ -132,6 +143,7 @@ def integer(value):
 def validate_sources(root):
     provenance = record(root,'machine-provenance.json',
         {'schema','attempt_id','candidate_sha','realm','machine_result','subject_files','subject_files_sha256'},PREFIX+'machine-provenance.v1')
+    for name in sorted(SOURCES-{'candidate_sha','capture.png'}): load(root / name)
     candidate, attempt_id = identity(root,provenance)
     require(provenance['machine_result']=='PASS','machine-failed')
     require(provenance['subject_files']==hashes(root,SOURCES),'source-hash')
@@ -273,14 +285,19 @@ def report(provenance):
 
 def validate(root):
     tree(root,BUNDLE)
+    manual = load(root / 'manual-attestation.json')
+    report_text = (root / 'report.md').read_text(encoding='utf-8')
+    for line in report_text.splitlines(): redacted(line)
     provenance,_ = validate_sources(root)
     require(root.name==provenance['attempt_id'] or root.name.startswith('.curation-'),'bundle-id')
     manifest = record(root,'manifest.json',HEADER_KEYS | {'attestation_subject_files','files'},PREFIX+'evidence.v1')
+    closed(manifest['commands'],{'role-reversed-replication-proof','manual'})
+    require(all(type(code) is int and code==0 for code in manifest['commands'].values()),'command-exit')
     require({key:manifest[key] for key in HEADER_KEYS}==header(provenance),'manifest-header')
     require(manifest['attestation_subject_files']==hashes(root,SUBJECTS),'manifest-subjects')
     require(manifest['files']==hashes(root,BUNDLE-{'manifest.json'}),'manifest-files')
-    manual_valid(load(root / 'manual-attestation.json'),description(root,provenance))
-    require((root / 'report.md').read_text(encoding='utf-8')==report(provenance),'report')
+    manual_valid(manual,description(root,provenance))
+    require(report_text==report(provenance),'report')
     return provenance
 
 
@@ -311,9 +328,20 @@ def private_root(path):
 
 
 def discard(root):
-    for path in root.rglob('*'): path.chmod(0o700 if path.is_dir() else 0o600)
+    for path in root.rglob('*'):
+        if not path.is_symlink() and (path.is_dir() or path.stat().st_nlink==1):
+            path.chmod(0o700 if path.is_dir() else 0o600)
     root.chmod(0o700)
     shutil.rmtree(root)
+
+
+def publish(source,target):
+    require(sys.platform=='darwin','platform')
+    rename = ctypes.CDLL(None,use_errno=True).renamex_np
+    rename.argtypes = (ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    # macOS sys/stdio.h: RENAME_EXCL = 0x4. Never replace even an empty directory.
+    require(rename(os.fsencode(source),os.fsencode(target),0x4)==0,'exclusive-publication')
 
 
 def failure(output,attempt_id,candidate,category):
@@ -329,7 +357,7 @@ def failure(output,attempt_id,candidate,category):
 
 
 def curate(source,manual,output):
-    temporary = claim = None
+    temporary = claim = published = None
     attempt_id = source.name
     candidate = '0'*40
     # Validate separate ownership roots before creating anything. The canonical
@@ -363,6 +391,7 @@ def curate(source,manual,output):
         for name in sorted(SUBJECTS):
             shutil.copyfile(source / name,temporary / name)
             (temporary / name).chmod(0o600)
+        for name in sorted(SUBJECTS-{'candidate_sha','capture.png'}): load(temporary / name)
         require(hashes(temporary,SUBJECTS)==hashes(source,SUBJECTS),'copy-hash')
         (temporary / 'manual-attestation.json').write_bytes(attestation_bytes)
         (temporary / 'manual-attestation.json').chmod(0o600)
@@ -373,18 +402,28 @@ def curate(source,manual,output):
         write_json(manifest_tmp,manifest)
         manifest_tmp.rename(temporary / 'manifest.json')
         proof.seal_attempt(temporary)
-        result = subprocess.run([sys.executable,str(Path(__file__).resolve()),'validate',str(temporary)],capture_output=True,timeout=90)
-        require(result.returncode==0,'fresh-validation')
         machine(source)
         require(hashes(source,ATTEMPT_FILES)==source_hashes,'source-changed')
         require(not (output / 'finalization-failures' / attempt_id).exists(),'prior-finalization-failure')
         require(not (bundles / attempt_id).exists() and not (bundles / attempt_id).is_symlink(),'duplicate-bundle')
-        temporary.rename(bundles / attempt_id)
+        result = subprocess.run([sys.executable,str(Path(__file__).resolve()),'validate',str(temporary)],capture_output=True,timeout=90)
+        require(result.returncode==0,'fresh-validation')
+        tree(temporary,BUNDLE)
+        require(hashes(temporary,BUNDLE-{'manifest.json'})==manifest['files'],'target-changed')
+        require(not (output / 'finalization-failures' / attempt_id).exists(),'prior-finalization-failure')
+        published = (bundles / attempt_id,temporary.stat().st_ino)
+        publish(temporary,published[0])
         temporary = None
+        result = subprocess.run([sys.executable,str(Path(__file__).resolve()),'validate',str(published[0])],capture_output=True,timeout=90)
+        require(result.returncode==0,'published-validation')
+        tree(source,ATTEMPT_FILES)
+        require(hashes(source,ATTEMPT_FILES)==source_hashes,'source-changed')
+        require(not (output / 'finalization-failures' / attempt_id).exists(),'prior-finalization-failure')
         return bundles / attempt_id
     except (Invalid,proof.ProofFailure,OSError,ValueError,TypeError,KeyError,IndexError,subprocess.SubprocessError) as error:
         category = str(error) if isinstance(error,Invalid) else 'invalid-evidence'
         if temporary is not None: discard(temporary)
+        if published is not None and published[0].exists() and published[0].lstat().st_ino==published[1]: discard(published[0])
         failure(output,attempt_id,candidate,category)
         raise Invalid(category) from None
     finally:

@@ -27,6 +27,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def png(path,row):
+    chunk = lambda kind,data:struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2048,720,8,2,0,0,0))
+                     +chunk(b'IDAT',zlib.compress(row*720,0))+chunk(b'IEND',b''))
+
+
 def fixture(root):
     root.mkdir()
     (root / 'candidate_sha').write_text(CANDIDATE + '\n')
@@ -61,10 +67,7 @@ def fixture(root):
             terminal_observed_ns=start+400000000, submitted_pose=pose(end), realm_observed_pose=pose(end),
             removal=None if mover == 'pair-a' else dict(acknowledged_ns=5000000000, observed_ns=6000000000, sequence=5)))
     write_json(root / 'turns.json', dict(schema=schema('turns'), attempt_id=ATTEMPT, turns=turns))
-    chunk = lambda kind, data: struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
-    png = b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2048,720,8,2,0,0,0))
-    png += chunk(b'IDAT',zlib.compress((b'\0'+b'\x40\x80\x80'*2048)*720,0))+chunk(b'IEND',b'')
-    (root / 'capture.png').write_bytes(png)
+    png(root / 'capture.png',b'\0'+b'\x40\x80\x80'*2048)
     write_json(root / 'capture.json', dict(schema=schema('capture'), attempt_id=ATTEMPT, candidate_sha=CANDIDATE,
         backend='ScreenCaptureKit', timestamp='2026-10-05T12:00:05Z', capture_sha256=digest(root / 'capture.png'),
         dimensions=dict(width=2048,height=720), windows=[dict(profile=p,pid=i,window_id=i,title='Miazcore — Diagnostic World — PAIR '+letter)
@@ -260,12 +263,21 @@ class Curation(unittest.TestCase):
         self.attestation()
         self.source.chmod(0o700)
         image = self.source / 'capture.png';image.chmod(0o600)
-        chunk = lambda kind,data:struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
         row = b'\0'+b'\0\0\0'*1024+b'\x40\x80\x80'*1024
-        image.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2048,720,8,2,0,0,0))
-                         +chunk(b'IDAT',zlib.compress(row*720,0))+chunk(b'IEND',b''))
+        png(image,row)
         self.change('capture.json',lambda v:v.update(capture_sha256=digest(image)))
         self.reject(source_invalid=True)
+
+    def test_short_encoded_notes_and_embedded_paths_rejected(self):
+        self.attestation()
+        good = json.loads(self.manual.read_text())
+        for index,note in enumerate(('cGFzc3dvcmQgc3VwZXItc2Vuc2l0aXZl','Inspect(/Users/private/value)',
+                                     'Inspect C:/private/value','session_token super-sensitive','aGVsbG8gd29ybGQ=',
+                                     'c2VjcmV0','L3RtcC94')):
+            with self.subTest(note=note):
+                self.output = self.temp / f'encoded-{index}'
+                value=dict(good,notes=note);write_json(self.manual,value)
+                self.reject()
 
     def test_out_of_turn_submission_rejected_with_valid_provenance(self):
         self.attestation()
@@ -285,6 +297,7 @@ class Curation(unittest.TestCase):
                  ('manifest',lambda v:v['files'].update({'manifest.json':'d'*64})),
                  ('manifest',lambda v:v['attestation_subject_files'].update({'manual-attestation.json':'d'*64})),
                  ('manifest',lambda v:v.update(result='FAIL')),
+                 ('manifest',lambda v:v['commands'].update(manual=False)),
                  ('manifest',lambda v:v.update(unknown='value'))]
         for index,(kind,edit) in enumerate(cases):
             with self.subTest(index=index):
@@ -340,6 +353,37 @@ class Curation(unittest.TestCase):
         self.assertFalse((self.output / 'bundles' / ATTEMPT).exists())
         self.assertFalse(list((self.output / 'bundles').glob('.curation-*')))
         self.assertEqual(json.loads((self.output / 'finalization-failures' / ATTEMPT / 'finalization-failure.json').read_text())['result'],'FAIL')
+
+    def test_publication_races_are_fail_closed(self):
+        self.attestation()
+        before = self.snapshot(self.source)
+        for mode in ('empty-destination','published-corruption','concurrent-failure'):
+            with self.subTest(mode=mode):
+                self.output = self.temp / mode
+                shim = self.temp / ('bin-'+mode);shim.mkdir()
+                helper = shim / 'sips'
+                code = ("if image.parent.name.startswith('.curation-'):\n"
+                        f" (image.parent.parent/{ATTEMPT!r}).mkdir()\n" if mode=='empty-destination' else
+                        "if image.parent.parent.name=='bundles' and not image.parent.name.startswith('.'):\n"
+                        " p=image.parent/'versions.json';p.chmod(0o600);p.write_bytes(p.read_bytes()+b' ');p.chmod(0o400)\n")
+                if mode=='concurrent-failure':
+                    command = [sys.executable,str(CLI),'curate',str(self.source),'--manual-attestation',str(self.manual),'--output-root',str(self.output)]
+                    code = "if image.parent.name.startswith('.curation-'):\n"+f" subprocess.run({command!r},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
+                helper.write_text('#!'+sys.executable+'\n'+
+                    "import pathlib,subprocess,sys\nimage=pathlib.Path(sys.argv[4])\n"
+                    "result=subprocess.run(['/usr/bin/sips',*sys.argv[1:]])\n"+code+"sys.exit(result.returncode)\n")
+                helper.chmod(0o700)
+                result = self.cli('curate',self.source,'--manual-attestation',self.manual,'--output-root',self.output,
+                                  env={**os.environ,'PATH':str(shim)+os.pathsep+os.environ['PATH']})
+                self.assertNotEqual(result.returncode,0)
+                self.assertEqual(before,self.snapshot(self.source))
+                target = self.output / 'bundles' / ATTEMPT
+                if mode=='empty-destination':
+                    self.assertTrue(target.is_dir(),'foreign empty destination replaced or removed')
+                    self.assertEqual(list(target.iterdir()),[])
+                else:self.assertFalse(target.exists(),'corrupted owned publication survived failure')
+                self.assertFalse(list((self.output / 'bundles').glob('.curation-*')))
+                self.assertTrue((self.output / 'finalization-failures' / ATTEMPT / 'finalization-failure.json').is_file())
 
     def test_overlapping_root_never_changes_sealed_attempt(self):
         self.attestation()

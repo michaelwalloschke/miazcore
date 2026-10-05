@@ -44,10 +44,16 @@ python3 scripts/validate-shared-host-replication-evidence.py validate \
 The finalizer byte-copies the eight provenance-listed inputs and machine
 provenance to a private temporary sibling, re-hashes them, adds the bound
 attestation and derived report, writes the manifest last, and runs a separate
-validator process before atomic publication. JSON schemas and file trees are
+validator process before exclusive atomic publication (`renamex_np` with
+`RENAME_EXCL`). A second fresh process validates the published path before
+the finalizer returns PASS; a detected mutation revokes only its own newly
+published inode and retains the separate failure record. JSON schemas and file trees are
 closed; both halves of the PNG must pass the existing macOS pixel validator.
 Retained leaves are read-only independent files. No new dependency is needed;
-Python's standard library and macOS `sips` are used.
+Python's standard library, macOS `sips` and the native exclusive rename are
+used. The private filesystem is owner-controlled; validation detects
+concurrent changes but cannot prevent the owner or root from deliberately
+rewriting already accepted evidence afterward.
 
 The machine provenance table hashes only the original eight inputs. The
 attestation subject table additionally hashes provenance, but never the
