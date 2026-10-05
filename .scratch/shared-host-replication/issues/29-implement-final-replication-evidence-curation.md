@@ -1,7 +1,7 @@
 # Implement final replication evidence curation
 
 Type: implementation
-Status: open
+Status: claimed
 Blocked by: [Implement role-reversed live machine proof](28-implement-role-reversed-live-machine-proof.md)
 
 ## Objective
