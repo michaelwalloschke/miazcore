@@ -41,7 +41,7 @@ HEADER_KEYS = {'schema', 'attempt_id', 'candidate_sha', 'realm', 'commands', 'de
 SHA = re.compile(r'[0-9a-f]{64}')
 ID = re.compile(r'(\d{8}T\d{6}Z)-([0-9a-f]{12})')
 SENSITIVE = re.compile(r'password|credential|secret|cipher|session[_ -]?(?:key|material|token)|account|raw.?frame|raw.?packet|auth(?:entication)?[_ -]?proof',re.I)
-BLOB = re.compile(r'[A-Za-z0-9+/]{64,}={0,2}|(?:%[0-9a-f]{2}){8,}|(?:\\x[0-9a-f]{2}){8,}',re.I)
+BLOB = re.compile(r'[A-Za-z0-9+/]{64,}={0,2}|%[0-9a-f]{2}|&#(?:x[0-9a-f]+|[0-9]+);|(?:\\x[0-9a-f]{2}){8,}',re.I)
 PATH_TEXT = re.compile(r'[/\\]|https?://|file://')
 
 
@@ -92,6 +92,7 @@ def redacted(value, key='', hash_table=False):
         if hash_field: require(SHA.fullmatch(value) is not None,'hash')
         else:
             require(not BLOB.search(value) and not PATH_TEXT.search(value),'redaction')
+            if key=='notes': require(re.search(r'\b[0-9a-f]{8,}\b',value,re.I) is None,'encoded-material')
             for token in re.findall(r'[A-Za-z0-9+_=-]{4,}',value):
                 try:
                     decoded = base64.b64decode(token+'='*(-len(token)%4),altchars=b'-_',validate=True).decode('utf-8')

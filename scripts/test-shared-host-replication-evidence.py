@@ -273,7 +273,8 @@ class Curation(unittest.TestCase):
         good = json.loads(self.manual.read_text())
         for index,note in enumerate(('cGFzc3dvcmQgc3VwZXItc2Vuc2l0aXZl','Inspect(/Users/private/value)',
                                      'Inspect C:/private/value','session_token super-sensitive','aGVsbG8gd29ybGQ=',
-                                     'c2VjcmV0','L3RtcC94')):
+                                     'c2VjcmV0','L3RtcC94','%73%65%63%72%65%74','%2Ftmp%2Fx',
+                                     '736563726574','&#115;&#101;&#99;&#114;&#101;&#116;')):
             with self.subTest(note=note):
                 self.output = self.temp / f'encoded-{index}'
                 value=dict(good,notes=note);write_json(self.manual,value)
