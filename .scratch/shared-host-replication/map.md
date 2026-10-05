@@ -1,7 +1,7 @@
 # Chart the Shared-Host Realm Replication Slice
 
 Type: wayfinder:map
-Status: open
+Status: resolved
 
 ## Destination
 
@@ -56,9 +56,10 @@ Pair B's clean logout.
 - [Diagnostic World Remote Avatar projection](issues/25-implement-remote-avatar-projection.md): the Bevy client now retains a private, fence-safe one-frame Remote Avatar projection with one amber GUID-labelled marker tree, redacted diagnostics, and headless ingress/lifecycle coverage; it does not affect session or local-avatar truth.
 - [Deterministic replication harness](issues/26-implement-deterministic-replication-harness.md): test-only synthetic encrypted poll/frame scripts and observer oracle prove retained Remote Avatar lifecycle, failure/fence, timing, and presentation seams without Realm or runtime test APIs.
 - [Proof-aware Pair client boundary](issues/27-implement-proof-aware-pair-client-boundary.md): closed Pair proof admission, stable atomic command generations, input-gated bounded role turns, event-local stopped submissions, presentation-only Remote Avatar snap acknowledgement, and immutable revision sidecars are implemented and covered by the Pair readiness smoke.
-- [Role-reversed live machine proof exit evidence](research/28-role-reversed-live-machine-proof-exit.md): candidate `5ea0169` completed one reset-scoped macOS Machine PASS with five fresh operator checkpoints, serial observer semantics, exact dual-window capture, bounded removal and final Realm health; sealed provenance was independently checked. Final human-bound curation remains Ticket 29.
+- [Role-reversed live machine proof exit evidence](research/28-role-reversed-live-machine-proof-exit.md): candidate `5ea0169` completed one reset-scoped macOS Machine PASS with five fresh operator checkpoints, serial observer semantics, exact dual-window capture, bounded removal and final Realm health; sealed provenance was independently checked.
+- [Final replication evidence curation exit evidence](research/29-final-replication-evidence-curation-exit.md): the original sealed Machine Attempt now has its twelve-file, independently validated Final Evidence Bundle with seven explicitly approved SHA-bound manual checks. Finalizer revision `e08c8a7`, full workspace checks and Spec/Standards review passed; source hashes, inodes, link counts and permissions remain unchanged.
 - [Deterministic replication test harness](research/16-deterministic-replication-test-harness.md): a layered, crate-local fake-clock and encrypted-frame fixture vocabulary proves decoder, session, presentation, and observer-only semantic contracts without Docker, a window/GPU renderer, or wall-clock timing claims.
-- [Role-reversed live proof](research/17-role-reversed-live-proof.md): one lock-held no-retry macOS machine gate runs serial A-to-B and B-to-A turns, captures exactly two windows, observes one final Pair B removal, then recovers fixture health; its pass remains pending Ticket 18's manual attestation.
+- [Role-reversed live proof](research/17-role-reversed-live-proof.md): one lock-held no-retry macOS machine gate runs serial A-to-B and B-to-A turns, captures exactly two windows, observes one final Pair B removal, then recovers fixture health; its designed manual prerequisite is now fulfilled by Ticket 29's human-bound Final Evidence Bundle.
 - [Manual two-window acceptance](research/18-manual-two-window-acceptance.md): a short SHA-bound macOS checklist confirms two distinct Pair windows, readable Remote Avatar presence and pose projection, serial role visibility, clean removal, and local-only camera/focus controls without substituting for semantic sidecars or controlled capture.
 - [Implementation slices and scope gates](research/19-implementation-slices-and-scope-gates.md): seven cumulative, ownership-scoped slices lead from protocol decoder through retained session, Bevy projection, deterministic harness, proof-aware clients, live machine proof, and manual evidence finalization; Ticket 21's Fixture Pair work remains their prerequisite.
 - [Route audit and implementation handoff](research/20-route-audit-and-implementation-handoff.md): the seven-slice route is implementation-ready after Ticket 22 resolved the formerly ambiguous machine-attempt versus final-bundle boundary.
@@ -73,7 +74,8 @@ Pair B's clean logout.
 
 ## Implementation frontier
 
-Work these implementation tickets in dependency order:
+All seven implementation tickets are resolved; the bounded macOS route is
+accepted. The dependency-ordered completed route is retained here:
 
 1. [Minimal Remote-player protocol records](issues/23-implement-remote-player-protocol-records.md)
 2. [Retained-session Remote Avatar truth](issues/24-implement-remote-avatar-session-truth.md)
