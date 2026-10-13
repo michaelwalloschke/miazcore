@@ -12,7 +12,8 @@ process. Pair A observes the same Realm GUID return, move, and disappear again.
 
 ## Notes
 
-- This map is planning-only; implementation follows in a later ticket set.
+- The full re-entry feature remains planned; Ticket 01 implements only its
+  reset-scoped Realm measurement, with feature code gated on later tickets.
 - Consult `CONTEXT.md`, the accepted Shared-Host map, `docs/adr/`, `/grilling`,
   and `/domain-modeling` in each session.
 - macOS and loopback only. Reuse the existing Fixture Pair, realm lock/reset,

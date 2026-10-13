@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -89,6 +90,8 @@ def validate_sample_record(sample: dict[str, Any]) -> None:
         raise role.ProofFailure("second Pair B process started before both re-entry gates")
     if observations[6]["monotonic_ns"] < observations[5]["monotonic_ns"] or observations[7]["monotonic_ns"] < observations[5]["monotonic_ns"]:
         raise role.ProofFailure("Pair B return observations predate its new process")
+    if observations[7]["monotonic_ns"] < observations[6]["monotonic_ns"]:
+        raise role.ProofFailure("Pair B return Created preceded MovementReady")
     if observations[8]["monotonic_ns"] < max(observations[6]["monotonic_ns"], observations[7]["monotonic_ns"]):
         raise role.ProofFailure("bounded move began before re-entry was observed")
     if not observations[8]["monotonic_ns"] <= observations[9]["monotonic_ns"] <= observations[10]["monotonic_ns"]:
@@ -142,10 +145,6 @@ class MeasurementAttempt(role.Attempt):
 
     def command(self, profile: str) -> Path:
         return self.session_dirs[profile] / "command.json"
-
-
-def atomic_json(path: Path, value: Any) -> None:
-    role.atomic_json(path, value)
 
 
 def run_realm(realm: str, phase: str, *args: str, timeout: float | None = None) -> None:
@@ -395,10 +394,29 @@ def observation(event: str, timestamp: int, **details: Any) -> dict[str, Any]:
 
 
 def persist_progress(attempt: MeasurementAttempt, sample_dir: Path, number: int, sessions: dict[str, Any], observations: list[dict[str, Any]], poses: dict[str, Any]) -> None:
-    atomic_json(sample_dir / "progress.json", {"schema": "miazcore.peer-reentry-progress.v1", "attempt_id": attempt.attempt_id, "sample": number, "sessions": sessions, "observations": observations, "poses": poses})
+    role.atomic_json(sample_dir / "progress.json", {"schema": "miazcore.peer-reentry-progress.v1", "attempt_id": attempt.attempt_id, "sample": number, "sessions": sessions, "observations": observations, "poses": poses})
 
 
-def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: int, runtime_dir: Path, evidence_dir: Path) -> dict[str, Any]:
+def review_ready_pair(attempt: MeasurementAttempt, number: int, *, automated: bool) -> None:
+    if automated:
+        return
+    if not sys.stdin.isatty():
+        raise role.ProofFailure("peer re-entry measurement requires an interactive reviewer")
+    timeout = 600
+    print(f"ManualReentryReadyReview {number}/{SAMPLES}: inspect both Diagnostic World windows and type PASS within {timeout}s: ", end="", flush=True)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        role.check_review_children(attempt)
+        ready = select.select([sys.stdin], [], [], min(0.1, max(0.0, deadline - time.monotonic())))[0]
+        role.check_review_children(attempt)
+        if ready:
+            if time.monotonic() >= deadline or sys.stdin.readline().strip() != "PASS":
+                raise role.ProofFailure("peer re-entry manual review rejected")
+            return
+    raise role.ProofFailure("peer re-entry manual review timed out")
+
+
+def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: int, runtime_dir: Path, evidence_dir: Path, *, automated: bool) -> dict[str, Any]:
     sid_a, sid_b1, sid_b2 = f"sample-{number}-pair-a", f"sample-{number}-pair-b-first", f"sample-{number}-pair-b-return"
     sessions: dict[str, Any] = {}
     observations: list[dict[str, Any]] = []
@@ -410,6 +428,7 @@ def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: in
     pids["pair-a"] = spawn(attempt, client, "pair-a", sid_a, runtime_dir / sid_a / "pair-a")
     pids["pair-b-first"] = spawn(attempt, client, "pair-b", sid_b1, runtime_dir / sid_b1 / "pair-b")
     a, b1, b1_ready_ns = wait_initial_pair(attempt)
+    review_ready_pair(attempt, number, automated=automated)
     pair_a_guid, pair_b_guid = a["guid"], b1["guid"]
     if pair_a_guid is None or pair_b_guid is None:
         raise role.ProofFailure("initial Fixture Pair identity is missing")
@@ -491,7 +510,7 @@ def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: in
 
     record = {"schema": "miazcore.peer-reentry-sample.v1", "sample": number, "sessions": sessions, "observations": observations, "poses": poses, "timings": timing}
     validate_sample_record(record)
-    atomic_json(evidence_dir / "sample.json", record)
+    role.atomic_json(evidence_dir / "sample.json", record)
     for session_name, sid, profile in (("pair-a", sid_a, "pair-a"), ("pair-b-first", sid_b1, "pair-b"), ("pair-b-return", sid_b2, "pair-b")):
         target = evidence_dir / f"{session_name}-sidecar.json"
         target.write_bytes((runtime_dir / sid / profile / "sidecar.json").read_bytes())
@@ -576,7 +595,7 @@ def main() -> int:
         os.chmod(attempt_dir, 0o700)
         (lock / "owner").write_text(f"script=scripts/measure-peer-reentry.py\npid={os.getpid()}\nrun={attempt_id}\n")
         (attempt_dir / "candidate_sha").write_text(candidate + "\n")
-        atomic_json(attempt_dir / "versions.json", role.versions(candidate))
+        role.atomic_json(attempt_dir / "versions.json", role.versions(candidate))
         os.environ["MIAZCORE_SKIP_PULL"] = "1"
         os.environ["MIAZCORE_REALM_LOCK_HELD"] = "1"
         run_realm(realm, "preflight", "preflight")
@@ -591,10 +610,10 @@ def main() -> int:
             evidence_dir = attempt_dir / f"sample-{number:02d}"
             runtime_dir = runtime / f"sample-{number:02d}"
             evidence_dir.mkdir(mode=0o700)
-            record = sample_once(realm, client, attempt, number, runtime_dir, evidence_dir)
+            record = sample_once(realm, client, attempt, number, runtime_dir, evidence_dir, automated=test_adapter)
             records.append(record)
-            atomic_json(attempt_dir / "completed-samples.json", {"schema": "miazcore.peer-reentry-completed-samples.v1", "attempt_id": attempt_id, "completed": records})
-            atomic_json(attempt_dir / "commands.json", {"schema": "miazcore.peer-reentry-commands.v1", "attempt_id": attempt_id, "commands": attempt.commands})
+            role.atomic_json(attempt_dir / "completed-samples.json", {"schema": "miazcore.peer-reentry-completed-samples.v1", "attempt_id": attempt_id, "completed": records})
+            role.atomic_json(attempt_dir / "commands.json", {"schema": "miazcore.peer-reentry-commands.v1", "attempt_id": attempt_id, "commands": attempt.commands})
             phase = f"sample {number} final"
             reset_and_health(realm, phase, runtime / f"sample-{number}-final-reset.marker")
             attempt.processes.clear()
@@ -620,9 +639,9 @@ def main() -> int:
                 for record in records
             ],
             "final_realm_health": "passed",
-            "timing_semantics": "Controller-side monotonic observations; sidecar milestones are polled every 10 ms and fixture-offline success is bounded by the Realm helper's 1 s polling interval.",
+            "timing_semantics": "Controller-side monotonic observations; sidecar timestamps are polled every 10 ms (equal values are polling-resolution ties), and fixture-offline success is bounded by the Realm helper's 1 s polling interval.",
         }
-        atomic_json(attempt_dir / "measurement.json", summary)
+        role.atomic_json(attempt_dir / "measurement.json", summary)
         subjects = {
             "candidate_sha": role.sha256(attempt_dir / "candidate_sha"),
             "versions.json": role.sha256(attempt_dir / "versions.json"),
@@ -636,7 +655,7 @@ def main() -> int:
                 relative = f"sample-{number:02d}/{name}"
                 subjects[relative] = role.sha256(base / name)
         ordered_subjects = dict(sorted(subjects.items()))
-        atomic_json(attempt_dir / "provenance.json", {
+        role.atomic_json(attempt_dir / "provenance.json", {
             "schema": "miazcore.peer-reentry-research-provenance.v1",
             "attempt_id": attempt_id,
             "candidate_sha": candidate,
@@ -653,8 +672,8 @@ def main() -> int:
         attempt.note(phase, str(error).replace("\n", " ")[:120])
         failure_shutdown(attempt)
         copy_partial_sidecars(attempt)
-        atomic_json(attempt_dir / "failure.json", {"schema": "miazcore.peer-reentry-research-failure.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "phase": phase, "category": "measurement-failed"})
-        atomic_json(attempt_dir / "commands.json", {"schema": "miazcore.peer-reentry-commands.v1", "attempt_id": attempt_id, "commands": attempt.commands})
+        role.atomic_json(attempt_dir / "failure.json", {"schema": "miazcore.peer-reentry-research-failure.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "phase": phase, "category": "measurement-failed"})
+        role.atomic_json(attempt_dir / "commands.json", {"schema": "miazcore.peer-reentry-commands.v1", "attempt_id": attempt_id, "commands": attempt.commands})
         return 1
     finally:
         children_reaped = role.reap(attempt)

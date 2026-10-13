@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 
 SCRIPT = Path(__file__).with_name("measure-peer-reentry.py")
@@ -67,10 +68,7 @@ def rejected(change) -> None:
 
 
 MODULE.validate_sample_record(sample())
-created_before_ready = sample()
-created_before_ready["observations"][7]["monotonic_ns"] = 59
-created_before_ready["timings"]["movement_ready_to_created_ns"] = -1
-MODULE.validate_sample_record(created_before_ready)
+rejected(lambda value: value["observations"][7].update(monotonic_ns=59))
 rejected(lambda value: value["sessions"]["pair-b-return"].update(guid="00000000000000cc"))
 rejected(lambda value: value["sessions"]["pair-b-return"].update(pid=101))
 rejected(lambda value: value["observations"][5].update(monotonic_ns=35))
@@ -80,5 +78,32 @@ rejected(lambda value: value["poses"]["return_created"].update(map_id=1))
 rejected(lambda value: value["poses"]["return_created"].update(east=1.251))
 rejected(lambda value: value["poses"]["terminal_observed"].update(east=4.251))
 rejected(lambda value: value["sessions"]["pair-b-return"].update(guid="gggggggggggggggg"))
+
+original_stdin = MODULE.sys.stdin
+original_select = MODULE.select.select
+review_attempt = SimpleNamespace(processes={}, commands=[])
+MODULE.sys.stdin = SimpleNamespace(isatty=lambda: False)
+try:
+    try:
+        MODULE.review_ready_pair(review_attempt, 1, automated=False)
+    except MODULE.ProofFailure:
+        pass
+    else:
+        raise AssertionError("live measurement accepted without a human-present terminal")
+
+    MODULE.sys.stdin = SimpleNamespace(isatty=lambda: True, readline=lambda: "PASS\n")
+    MODULE.select.select = lambda *_args: ([MODULE.sys.stdin], [], [])
+    MODULE.review_ready_pair(review_attempt, 1, automated=False)
+
+    MODULE.sys.stdin = SimpleNamespace(isatty=lambda: True, readline=lambda: "NO\n")
+    try:
+        MODULE.review_ready_pair(review_attempt, 1, automated=False)
+    except MODULE.ProofFailure:
+        pass
+    else:
+        raise AssertionError("manual review accepted a response other than PASS")
+finally:
+    MODULE.select.select = original_select
+    MODULE.sys.stdin = original_stdin
 
 print("peer re-entry sample contract passed")
