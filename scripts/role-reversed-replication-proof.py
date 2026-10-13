@@ -50,10 +50,10 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def run(command: list[str], *, phase: str, timeout: float | None = None) -> None:
+def run(command: list[str], *, phase: str, timeout: float | None = None, env: dict[str, str] | None = None) -> None:
     print(f"[role-proof] {phase}", flush=True)
     try:
-        subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+        subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, env=env)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise ProofFailure(f"{phase} failed") from error
 
@@ -62,10 +62,10 @@ def run_capture(command: list[str]) -> None:
     run(command, phase="two-window capture", timeout=60)
 
 
-def canonical_reset(realm: str, phase: str, marker: Path) -> None:
+def canonical_reset(realm: str, phase: str, marker: Path, *, env: dict[str, str] | None = None) -> None:
     marker.unlink(missing_ok=True)
-    env = {**os.environ, "MIAZCORE_REALM_LOCK_HELD": "1", "MIAZCORE_RESET_COMPLETION_FILE": str(marker)}
-    result = subprocess.run([realm, "reset-state", "--yes"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, check=False)
+    child_env = {**(os.environ if env is None else env), "MIAZCORE_REALM_LOCK_HELD": "1", "MIAZCORE_RESET_COMPLETION_FILE": str(marker)}
+    result = subprocess.run([realm, "reset-state", "--yes"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env, check=False)
     if result.returncode == 0: return
     if marker.is_file() and marker.read_text() == "reset-complete\n":
         print(f"[role-proof] {phase} completed with canonical reset marker", flush=True)
@@ -383,17 +383,18 @@ def seal_attempt(directory: Path) -> None:
     os.chmod(directory, 0o500)
 
 
-def versions(candidate: str) -> dict[str, Any]:
-    rust_result = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False)
-    rust = rust_result.stdout.strip()
-    if rust_result.returncode != 0 or not rust:
-        raise ProofFailure("Rust version collection failed")
+def versions(candidate: str, *, rust_version: str | None = None) -> dict[str, Any]:
+    if rust_version is None:
+        rust_result = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False)
+        rust_version = rust_result.stdout.strip()
+        if rust_result.returncode != 0 or not rust_version:
+            raise ProofFailure("Rust version collection failed")
     pair = ROOT / "infra/azerothcore/fixtures"
     fixture_digest = hashlib.sha256((sha256(pair / "reference-pair-a-character.pdump.sha256") + sha256(pair / "reference-pair-b-character.pdump.sha256")).encode()).hexdigest()
     images = [line.split("image:", 1)[1].strip() for line in (ROOT / "infra/azerothcore/compose.yaml").read_text().splitlines() if "image:" in line]
     if not images or any("@sha256:" not in image for image in images): raise ProofFailure("locked Realm image identity is unavailable")
     image_identity = hashlib.sha256("\n".join(images).encode()).hexdigest()
-    return {"schema": "miazcore.shared-host-replication-versions.v1", "candidate_sha": candidate, "host": {"os": sys.platform}, "rust": rust, "realm": {"image_identity": image_identity, "topology": ["127.0.0.1:3724", "127.0.0.1:8085"]}, "fixtures": {"pair_digest": fixture_digest}}
+    return {"schema": "miazcore.shared-host-replication-versions.v1", "candidate_sha": candidate, "host": {"os": sys.platform}, "rust": rust_version, "realm": {"image_identity": image_identity, "topology": ["127.0.0.1:3724", "127.0.0.1:8085"]}, "fixtures": {"pair_digest": fixture_digest}}
 
 
 def main() -> int:

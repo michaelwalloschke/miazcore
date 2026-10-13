@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,22 +87,22 @@ review_attempt = SimpleNamespace(processes={}, commands=[])
 MODULE.sys.stdin = SimpleNamespace(isatty=lambda: False)
 try:
     try:
-        MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt)
+        MODULE.role.review("ManualReentryReturnedReview 1/3", review_attempt)
     except MODULE.ProofFailure:
         pass
     else:
         raise AssertionError("live measurement accepted without a human-present terminal")
 
     MODULE.sys.stdin = SimpleNamespace(isatty=lambda: False)
-    MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt, automated=True)
+    MODULE.role.review("ManualReentryReturnedReview 1/3", review_attempt, automated=True)
 
     MODULE.sys.stdin = SimpleNamespace(isatty=lambda: True, readline=lambda: "PASS\n")
     MODULE.role.select.select = lambda *_args: ([MODULE.sys.stdin], [], [])
-    MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt)
+    MODULE.role.review("ManualReentryReturnedReview 1/3", review_attempt)
 
     MODULE.sys.stdin = SimpleNamespace(isatty=lambda: True, readline=lambda: "NO\n")
     try:
-        MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt)
+        MODULE.role.review("ManualReentryReturnedReview 1/3", review_attempt)
     except MODULE.ProofFailure:
         pass
     else:
@@ -109,22 +111,62 @@ finally:
     MODULE.role.select.select = original_select
     MODULE.sys.stdin = original_stdin
 
-old_peer_adapter = MODULE.os.environ.pop("MIAZCORE_PEER_REENTRY_TEST_ADAPTER", None)
-old_role_adapter = MODULE.os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER")
-MODULE.os.environ["MIAZCORE_ROLE_PROOF_TEST_ADAPTER"] = "1"
+adapter_names = (
+    "MIAZCORE_PEER_REENTRY_TEST_ADAPTER",
+    "MIAZCORE_PEER_REENTRY_ROOT",
+    "MIAZCORE_PEER_REENTRY_REALM",
+    "MIAZCORE_PEER_REENTRY_CLIENT",
+    "MIAZCORE_PEER_REENTRY_CARGO",
+    "MIAZCORE_ROLE_PROOF_TEST_ADAPTER",
+)
+old_adapter_values = {name: MODULE.os.environ.pop(name, None) for name in adapter_names}
 try:
+    MODULE.os.environ["MIAZCORE_PEER_REENTRY_TEST_ADAPTER"] = "1"
     try:
         MODULE.main()
     except MODULE.ProofFailure as error:
-        if "caller-controlled adapters" not in str(error):
+        if "explicit isolated fixture paths" not in str(error):
             raise
     else:
-        raise AssertionError("live measurement accepted the shared proof test adapter")
+        raise AssertionError("test adapter ran without explicit fixture paths")
+
+    MODULE.os.environ.update({
+        "MIAZCORE_PEER_REENTRY_ROOT": str(MODULE.ROOT),
+        "MIAZCORE_PEER_REENTRY_REALM": str(MODULE.ROOT / "infra/azerothcore/realm"),
+        "MIAZCORE_PEER_REENTRY_CLIENT": str(MODULE.ROOT / "target/debug/learning_client"),
+        "MIAZCORE_PEER_REENTRY_CARGO": str(MODULE.ROOT / "target/debug/cargo"),
+        "MIAZCORE_TEST_REALM_LOG": str(MODULE.ROOT / "realm-calls"),
+    })
+    try:
+        MODULE.main()
+    except MODULE.ProofFailure as error:
+        if "separate from the working tree" not in str(error):
+            raise
+    else:
+        raise AssertionError("test adapter accepted the real working tree as its fixture root")
+
+    with tempfile.TemporaryDirectory(prefix="peer-reentry-copied-realm-") as directory:
+        fixture_root = Path(directory)
+        fixture_realm = fixture_root / "realm"
+        shutil.copyfile(MODULE.SOURCE_ROOT / "infra/azerothcore/realm", fixture_realm)
+        MODULE.os.environ.update({
+            "MIAZCORE_PEER_REENTRY_ROOT": str(fixture_root),
+            "MIAZCORE_PEER_REENTRY_REALM": str(fixture_realm),
+            "MIAZCORE_PEER_REENTRY_CLIENT": str(fixture_root / "client"),
+            "MIAZCORE_PEER_REENTRY_CARGO": str(fixture_root / "cargo"),
+            "MIAZCORE_TEST_REALM_LOG": str(fixture_root / "realm-calls"),
+        })
+        try:
+            MODULE.test_adapter_paths()
+        except MODULE.ProofFailure as error:
+            if "repository-owned fake executables" not in str(error):
+                raise
+        else:
+            raise AssertionError("test adapter accepted the canonical Realm helper")
 finally:
-    MODULE.os.environ.pop("MIAZCORE_ROLE_PROOF_TEST_ADAPTER", None)
-    if old_role_adapter is not None:
-        MODULE.os.environ["MIAZCORE_ROLE_PROOF_TEST_ADAPTER"] = old_role_adapter
-    if old_peer_adapter is not None:
-        MODULE.os.environ["MIAZCORE_PEER_REENTRY_TEST_ADAPTER"] = old_peer_adapter
+    for name, value in old_adapter_values.items():
+        MODULE.os.environ.pop(name, None)
+        if value is not None:
+            MODULE.os.environ[name] = value
 
 print("peer re-entry sample contract passed")

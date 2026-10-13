@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parent.parent
+SOURCE_ROOT = Path(__file__).resolve().parent.parent
+ROOT = SOURCE_ROOT
 ROLE_PATH = ROOT / "scripts/role-reversed-replication-proof.py"
 SPEC = importlib.util.spec_from_file_location("role_reversed_replication_proof", ROLE_PATH)
 assert SPEC and SPEC.loader
@@ -25,6 +26,7 @@ sys.modules[SPEC.name] = role
 SPEC.loader.exec_module(role)
 
 SAMPLES = 3
+TEST_CHILD_ENV: dict[str, str] | None = None
 READY_NS = 60_000_000_000
 OFFLINE_NS = 60_000_000_000
 CREATE_NS = 60_000_000_000
@@ -147,11 +149,11 @@ class MeasurementAttempt(role.Attempt):
 
 
 def run_realm(realm: str, phase: str, *args: str, timeout: float | None = None) -> None:
-    role.run([realm, *args], phase=phase, timeout=timeout)
+    role.run([realm, *args], phase=phase, timeout=timeout, env=TEST_CHILD_ENV)
 
 
 def reset_and_health(realm: str, phase: str, marker: Path) -> None:
-    role.canonical_reset(realm, f"{phase} reset", marker)
+    role.canonical_reset(realm, f"{phase} reset", marker, env=TEST_CHILD_ENV)
     run_realm(realm, f"{phase} health", "health")
 
 
@@ -326,7 +328,7 @@ def logout(attempt: MeasurementAttempt, profile: str, session_id: str) -> tuple[
     return acknowledged, acknowledged_ns, terminal, offline_ns
 
 
-def spawn(attempt: MeasurementAttempt, client: str, profile: str, session_id: str, directory: Path) -> int:
+def spawn(attempt: MeasurementAttempt, client: str, profile: str, session_id: str, directory: Path, *, test_adapter: bool = False) -> int:
     existing = attempt.processes.get(profile)
     if existing is not None and existing.poll() is None:
         raise role.ProofFailure(f"refusing to overlap {profile} processes")
@@ -337,11 +339,13 @@ def spawn(attempt: MeasurementAttempt, client: str, profile: str, session_id: st
     attempt.all_session_dirs[session_id] = directory
     attempt.active_sessions[profile] = session_id
     attempt.next_revisions[session_id] = 0
+    command = [sys.executable, "-I", "-S", "-B", client] if test_adapter else [client]
     process = subprocess.Popen(
-        [client, "--fixture-profile", profile, "--shared-host-proof-dir", str(directory)],
+        [*command, "--fixture-profile", profile, "--shared-host-proof-dir", str(directory)],
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=TEST_CHILD_ENV,
     )
     attempt.processes[profile] = process
     return process.pid
@@ -405,10 +409,9 @@ def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: in
     pids: dict[str, int] = {}
     progress = lambda: persist_progress(attempt, evidence_dir, number, sessions, observations, poses)
 
-    pids["pair-a"] = spawn(attempt, client, "pair-a", sid_a, runtime_dir / sid_a / "pair-a")
-    pids["pair-b-first"] = spawn(attempt, client, "pair-b", sid_b1, runtime_dir / sid_b1 / "pair-b")
+    pids["pair-a"] = spawn(attempt, client, "pair-a", sid_a, runtime_dir / sid_a / "pair-a", test_adapter=automated)
+    pids["pair-b-first"] = spawn(attempt, client, "pair-b", sid_b1, runtime_dir / sid_b1 / "pair-b", test_adapter=automated)
     a, b1, b1_ready_ns = wait_initial_pair(attempt)
-    role.review(f"ManualReentryReadyReview {number}/{SAMPLES}", attempt, automated=automated)
     pair_a_guid, pair_b_guid = a["guid"], b1["guid"]
     if pair_a_guid is None or pair_b_guid is None:
         raise role.ProofFailure("initial Fixture Pair identity is missing")
@@ -440,7 +443,7 @@ def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: in
         raise role.ProofFailure("first Pair B process remained alive after Offline")
     attempt.processes["pair-b"].wait(timeout=0)
 
-    pids["pair-b-return"] = spawn(attempt, client, "pair-b", sid_b2, runtime_dir / sid_b2 / "pair-b")
+    pids["pair-b-return"] = spawn(attempt, client, "pair-b", sid_b2, runtime_dir / sid_b2 / "pair-b", test_adapter=automated)
     started_ns = time.monotonic_ns()
     sessions["pair-b-return"] = {"session_id": sid_b2, "pid": pids["pair-b-return"], "guid": pair_b_guid}
     observations.append(observation("pair-b-return-process-started", started_ns))
@@ -457,6 +460,7 @@ def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: in
     if role.distance(poses["return_entry_anchor"], poses["return_created"]) > 0.25:
         raise role.ProofFailure("re-entry Created does not match fresh Entry Anchor")
     progress()
+    role.review(f"ManualReentryReturnedReview {number}/{SAMPLES} — verify Pair B's returned Remote Avatar Marker", attempt, automated=automated)
 
     turn, _ = run_turn(attempt, sid_b2, pair_b_guid, poses["return_entry_anchor"])
     observations.append(observation("pair-b-return-move-command", turn["watermark_ns"]))
@@ -525,18 +529,57 @@ def failure_shutdown(attempt: MeasurementAttempt) -> None:
             attempt.note("cleanup", f"{profile}-clean-shutdown-unacknowledged")
 
 
+def test_adapter_paths() -> tuple[Path, str, str, str]:
+    names = (
+        "MIAZCORE_PEER_REENTRY_ROOT",
+        "MIAZCORE_PEER_REENTRY_REALM",
+        "MIAZCORE_PEER_REENTRY_CLIENT",
+        "MIAZCORE_PEER_REENTRY_CARGO",
+    )
+    if any(name not in os.environ for name in (*names, "MIAZCORE_TEST_REALM_LOG")) or "MIAZCORE_ROLE_PROOF_TEST_ADAPTER" in os.environ:
+        raise role.ProofFailure("test adapter requires explicit isolated fixture paths")
+    root, realm, client, cargo = (Path(os.environ[name]).resolve() for name in names)
+    if root == SOURCE_ROOT or root in SOURCE_ROOT.parents or SOURCE_ROOT in root.parents:
+        raise role.ProofFailure("test adapter root must be separate from the working tree")
+    if any(root not in path.parents for path in (realm, client, cargo)):
+        raise role.ProofFailure("test adapter executables must be inside its fixture root")
+    if root not in Path(os.environ["MIAZCORE_TEST_REALM_LOG"]).resolve().parents:
+        raise role.ProofFailure("test Realm log must remain inside its fixture root")
+    fixtures = SOURCE_ROOT / "scripts/fixtures/peer-reentry"
+    if any(
+        not actual.is_file() or actual.read_bytes() != (fixtures / expected).read_bytes()
+        for actual, expected in (
+            (realm, "fake-realm.sh"),
+            (client, "fake-learning-client.py"),
+            (cargo, "fake-cargo.sh"),
+        )
+    ):
+        raise role.ProofFailure("test adapter requires exact repository-owned fake executables")
+    return root, str(realm), str(client), str(cargo)
+
+
 def main() -> int:
-    global ROOT
-    test_adapter = os.environ.get("MIAZCORE_PEER_REENTRY_TEST_ADAPTER") == "1"
+    global ROOT, TEST_CHILD_ENV
+    adapter_value = os.environ.get("MIAZCORE_PEER_REENTRY_TEST_ADAPTER")
+    test_adapter = adapter_value == "1"
     override_names = ("MIAZCORE_PEER_REENTRY_ROOT", "MIAZCORE_PEER_REENTRY_REALM", "MIAZCORE_PEER_REENTRY_CLIENT", "MIAZCORE_PEER_REENTRY_CARGO", "MIAZCORE_ROLE_PROOF_TEST_ADAPTER")
-    if not test_adapter and any(name in os.environ for name in override_names):
+    if adapter_value is not None and not test_adapter:
         raise role.ProofFailure("peer re-entry measurement does not accept caller-controlled adapters")
+    if test_adapter:
+        adapter_root, adapter_realm, adapter_client, adapter_cargo = test_adapter_paths()
+        TEST_CHILD_ENV = {name: os.environ[name] for name in ("MIAZCORE_TEST_REALM_LOG", "FAKE_BAD_B2_GUID") if name in os.environ}
+        TEST_CHILD_ENV.update({"MIAZCORE_REALM_LOCK_HELD": "1", "MIAZCORE_SKIP_PULL": "1"})
+    else:
+        if any(name in os.environ for name in override_names):
+            raise role.ProofFailure("peer re-entry measurement does not accept caller-controlled adapters")
+        adapter_root, adapter_realm, adapter_client, adapter_cargo = ROOT, str(ROOT / "infra/azerothcore/realm"), str(ROOT / "target/debug/learning_client"), "cargo"
     if not test_adapter and sys.platform != "darwin":
         raise role.ProofFailure("live peer re-entry measurement requires macOS")
-    ROOT = Path(os.environ.get("MIAZCORE_PEER_REENTRY_ROOT", ROOT)).resolve() if test_adapter else ROOT
+    ROOT = adapter_root
     role.ROOT = ROOT
-    verify_candidate_tree(ROOT)
-    candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not test_adapter:
+        verify_candidate_tree(ROOT)
+    candidate = "0" * 40 if test_adapter else subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if not role.SHA_RE.fullmatch(candidate):
         raise role.ProofFailure("candidate identity is unavailable")
 
@@ -555,9 +598,7 @@ def main() -> int:
     except FileExistsError as error:
         raise role.ProofFailure("Reference Realm reset is already owned") from error
     attempt = MeasurementAttempt(attempt_id, runtime, attempt_dir)
-    realm = os.environ.get("MIAZCORE_PEER_REENTRY_REALM", str(ROOT / "infra/azerothcore/realm")) if test_adapter else str(ROOT / "infra/azerothcore/realm")
-    client = os.environ.get("MIAZCORE_PEER_REENTRY_CLIENT", str(ROOT / "target/debug/learning_client")) if test_adapter else str(ROOT / "target/debug/learning_client")
-    cargo = os.environ.get("MIAZCORE_PEER_REENTRY_CARGO", "cargo") if test_adapter else "cargo"
+    realm, client, cargo = adapter_realm, adapter_client, adapter_cargo
     old_lock_flag = os.environ.get("MIAZCORE_REALM_LOCK_HELD")
     success = False
     retain_lock = False
@@ -575,11 +616,11 @@ def main() -> int:
         os.chmod(attempt_dir, 0o700)
         (lock / "owner").write_text(f"script=scripts/measure-peer-reentry.py\npid={os.getpid()}\nrun={attempt_id}\n")
         (attempt_dir / "candidate_sha").write_text(candidate + "\n")
-        role.atomic_json(attempt_dir / "versions.json", role.versions(candidate))
+        role.atomic_json(attempt_dir / "versions.json", role.versions(candidate, rust_version="test fixture" if test_adapter else None))
         os.environ["MIAZCORE_SKIP_PULL"] = "1"
         os.environ["MIAZCORE_REALM_LOCK_HELD"] = "1"
         run_realm(realm, "preflight", "preflight")
-        role.run([cargo, "build", "--locked", "-q", "-p", "learning_client"], phase="Learning Client build")
+        role.run([cargo, "build", "--locked", "-q", "-p", "learning_client"], phase="Learning Client build", env=TEST_CHILD_ENV)
         records: list[dict[str, Any]] = []
         for number in range(1, SAMPLES + 1):
             if number == 1:
@@ -606,6 +647,7 @@ def main() -> int:
             "attempt_id": attempt_id,
             "candidate_sha": candidate,
             "machine_result": "PASS",
+            "test_only": test_adapter,
             "samples": records,
             "same_guid_recreated": True,
             "movement_ready_to_created_ns": delays,
@@ -639,6 +681,7 @@ def main() -> int:
             "schema": "miazcore.peer-reentry-research-provenance.v1",
             "attempt_id": attempt_id,
             "candidate_sha": candidate,
+            "test_only": test_adapter,
             "subjects": ordered_subjects,
             "subjects_sha256": hashlib.sha256(json.dumps(ordered_subjects, sort_keys=True).encode()).hexdigest(),
         })
@@ -652,7 +695,7 @@ def main() -> int:
         attempt.note(phase, str(error).replace("\n", " ")[:120])
         failure_shutdown(attempt)
         copy_partial_sidecars(attempt)
-        role.atomic_json(attempt_dir / "failure.json", {"schema": "miazcore.peer-reentry-research-failure.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "phase": phase, "category": "measurement-failed"})
+        role.atomic_json(attempt_dir / "failure.json", {"schema": "miazcore.peer-reentry-research-failure.v1", "attempt_id": attempt_id, "candidate_sha": candidate, "phase": phase, "category": "measurement-failed", "test_only": test_adapter})
         role.atomic_json(attempt_dir / "commands.json", {"schema": "miazcore.peer-reentry-commands.v1", "attempt_id": attempt_id, "commands": attempt.commands})
         return 1
     finally:
