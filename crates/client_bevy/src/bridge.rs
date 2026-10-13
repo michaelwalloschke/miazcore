@@ -188,7 +188,6 @@ impl DiagnosticView {
         &self.snapshot
     }
 
-    #[must_use]
     pub fn recent_events(&self) -> impl DoubleEndedIterator<Item = &ClientEvent> {
         self.recent_events.iter()
     }

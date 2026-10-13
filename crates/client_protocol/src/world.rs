@@ -611,7 +611,7 @@ mod tests {
         decoder.push_bytes(&wire).unwrap();
 
         let ignored = decoder.next_frame().unwrap().unwrap();
-        assert!(decode_remote_player_frame(&ignored).unwrap().is_empty());
+        assert_eq!(decode_remote_player_frame(&ignored).unwrap(), Vec::new());
         let destroy = decoder.next_frame().unwrap().unwrap();
         assert_eq!(
             decode_remote_player_frame(&destroy).unwrap(),

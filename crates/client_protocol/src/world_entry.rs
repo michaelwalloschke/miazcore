@@ -1584,10 +1584,9 @@ mod tests {
             vec![RemoteWorldTraceEvent::PlayerCreate { guid, movement }]
         );
         create[4] = UPDATE_TYPE_CREATE_OBJECT;
-        assert!(
-            decode_remote_world_trace(SMSG_UPDATE_OBJECT, &create)
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            decode_remote_world_trace(SMSG_UPDATE_OBJECT, &create).unwrap(),
+            Vec::new()
         );
 
         let mut heartbeat = Vec::new();
@@ -1636,13 +1635,13 @@ mod tests {
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&body).unwrap();
         compressed.extend_from_slice(&encoder.finish().unwrap());
-        assert!(
+        assert_eq!(
             decode_remote_player_frame(&WorldServerFrame::test_complete(
                 SMSG_COMPRESSED_UPDATE_OBJECT,
                 compressed,
             ))
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+            Vec::new()
         );
     }
 

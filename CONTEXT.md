@@ -68,6 +68,10 @@ _Avoid_: name-keyed replication, fixture-name protocol identity, synthetic remot
 The minimal Realm-replicated Avatar state sequence: presence after its Fixture Pair member logs in, pose and heading updates while that member moves, and removal after its clean logout.
 _Avoid_: teleport support, arbitrary object tracking, combat state
 
+**Clean Peer Re-entry**:
+The same Fixture Pair Character starts a fresh authenticated World session after clean logout and Realm offline settlement. An already-connected observer sees the first Remote Avatar removed, then a new Remote Avatar created with the same Realm GUID. The new Entry Anchor is the movement baseline; this does not claim pose persistence across sessions.
+_Avoid_: transport reconnect, session resume, persisted pose
+
 **Remote Avatar Fault Boundary**:
 The fail-safe treatment of unusable Remote Avatar data: remove that marker and expose a redacted diagnostic when framing remains valid; fail the entire World session when framing integrity cannot be established.
 _Avoid_: guessed remote pose, silent stale marker, recoverable cipher drift

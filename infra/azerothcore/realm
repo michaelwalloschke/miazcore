@@ -36,7 +36,7 @@ release_reset_lock() {
 }
 
 usage() {
-    echo "usage: $0 {init-secrets|preflight|up|down|health|wait-character-offline|smoke|reset-state|reset-all|stop-worldserver|start-worldserver} [--yes]" >&2
+    echo "usage: $0 {init-secrets|preflight|up|down|health|wait-character-offline|wait-fixture-offline|smoke|reset-state|reset-all|stop-worldserver|start-worldserver} [--yes]" >&2
     exit 64
 }
 
@@ -228,6 +228,34 @@ PY
             sleep 1
         done
         echo "timed out waiting ${deadline_seconds}s for reference character logout settlement" >&2
+        exit 1
+        ;;
+    wait-fixture-offline)
+        acquire_reset_lock
+        trap release_reset_lock EXIT INT TERM
+        require_secrets
+        case "${2:-}" in
+            pair-a) account="MIAZPAIRA"; character="Miazpaira" ;;
+            pair-b) account="MIAZPAIRB"; character="Miazpairb" ;;
+            *) usage ;;
+        esac
+        deadline_seconds="${MIAZCORE_LOGOUT_SETTLEMENT_TIMEOUT_SECONDS:-60}"
+        [[ "$deadline_seconds" =~ ^[1-9][0-9]*$ ]] || {
+            echo "logout settlement timeout must be a positive whole number" >&2
+            exit 64
+        }
+        for ((elapsed = 0; elapsed < deadline_seconds; elapsed++)); do
+            if "${compose[@]}" exec -T database bash -ceu '
+              export MYSQL_PWD="$(cat /run/secrets/database_root_password)"
+              mysql --user=root --batch --skip-column-names acore_characters --execute="$1"
+            ' -- "SELECT COUNT(*) FROM characters c JOIN acore_auth.account a ON a.id=c.account
+                 WHERE a.username='$account' AND c.name='$character' AND c.online=0 AND c.transguid=0;" | grep -qx 1; then
+                echo "logout settlement: $character is offline"
+                exit 0
+            fi
+            sleep 1
+        done
+        echo "timed out waiting ${deadline_seconds}s for $character logout settlement" >&2
         exit 1
         ;;
     smoke)

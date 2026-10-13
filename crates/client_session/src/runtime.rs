@@ -4245,7 +4245,7 @@ mod tests {
             frames.iter().map(|(opcode, _)| *opcode).collect::<Vec<_>>(),
             [CMSG_LOGOUT_REQUEST, CMSG_FORCE_MOVE_ROOT_ACK]
         );
-        assert!(frames[0].1.is_empty());
+        assert_eq!(frames[0].1, Vec::new());
         assert!(client.drain_events().iter().any(|event| matches!(
             event.kind,
             crate::ClientEventKind::CleanLogoutRequestSubmitted
