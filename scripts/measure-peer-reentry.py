@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import select
 import signal
 import subprocess
 import sys
@@ -397,25 +396,6 @@ def persist_progress(attempt: MeasurementAttempt, sample_dir: Path, number: int,
     role.atomic_json(sample_dir / "progress.json", {"schema": "miazcore.peer-reentry-progress.v1", "attempt_id": attempt.attempt_id, "sample": number, "sessions": sessions, "observations": observations, "poses": poses})
 
 
-def review_ready_pair(attempt: MeasurementAttempt, number: int, *, automated: bool) -> None:
-    if automated:
-        return
-    if not sys.stdin.isatty():
-        raise role.ProofFailure("peer re-entry measurement requires an interactive reviewer")
-    timeout = 600
-    print(f"ManualReentryReadyReview {number}/{SAMPLES}: inspect both Diagnostic World windows and type PASS within {timeout}s: ", end="", flush=True)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        role.check_review_children(attempt)
-        ready = select.select([sys.stdin], [], [], min(0.1, max(0.0, deadline - time.monotonic())))[0]
-        role.check_review_children(attempt)
-        if ready:
-            if time.monotonic() >= deadline or sys.stdin.readline().strip() != "PASS":
-                raise role.ProofFailure("peer re-entry manual review rejected")
-            return
-    raise role.ProofFailure("peer re-entry manual review timed out")
-
-
 def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: int, runtime_dir: Path, evidence_dir: Path, *, automated: bool) -> dict[str, Any]:
     sid_a, sid_b1, sid_b2 = f"sample-{number}-pair-a", f"sample-{number}-pair-b-first", f"sample-{number}-pair-b-return"
     sessions: dict[str, Any] = {}
@@ -428,7 +408,7 @@ def sample_once(realm: str, client: str, attempt: MeasurementAttempt, number: in
     pids["pair-a"] = spawn(attempt, client, "pair-a", sid_a, runtime_dir / sid_a / "pair-a")
     pids["pair-b-first"] = spawn(attempt, client, "pair-b", sid_b1, runtime_dir / sid_b1 / "pair-b")
     a, b1, b1_ready_ns = wait_initial_pair(attempt)
-    review_ready_pair(attempt, number, automated=automated)
+    role.review(f"ManualReentryReadyReview {number}/{SAMPLES}", attempt, automated=automated)
     pair_a_guid, pair_b_guid = a["guid"], b1["guid"]
     if pair_a_guid is None or pair_b_guid is None:
         raise role.ProofFailure("initial Fixture Pair identity is missing")
@@ -548,7 +528,7 @@ def failure_shutdown(attempt: MeasurementAttempt) -> None:
 def main() -> int:
     global ROOT
     test_adapter = os.environ.get("MIAZCORE_PEER_REENTRY_TEST_ADAPTER") == "1"
-    override_names = ("MIAZCORE_PEER_REENTRY_ROOT", "MIAZCORE_PEER_REENTRY_REALM", "MIAZCORE_PEER_REENTRY_CLIENT", "MIAZCORE_PEER_REENTRY_CARGO")
+    override_names = ("MIAZCORE_PEER_REENTRY_ROOT", "MIAZCORE_PEER_REENTRY_REALM", "MIAZCORE_PEER_REENTRY_CLIENT", "MIAZCORE_PEER_REENTRY_CARGO", "MIAZCORE_ROLE_PROOF_TEST_ADAPTER")
     if not test_adapter and any(name in os.environ for name in override_names):
         raise role.ProofFailure("peer re-entry measurement does not accept caller-controlled adapters")
     if not test_adapter and sys.platform != "darwin":

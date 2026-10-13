@@ -80,30 +80,51 @@ rejected(lambda value: value["poses"]["terminal_observed"].update(east=4.251))
 rejected(lambda value: value["sessions"]["pair-b-return"].update(guid="gggggggggggggggg"))
 
 original_stdin = MODULE.sys.stdin
-original_select = MODULE.select.select
+original_select = MODULE.role.select.select
 review_attempt = SimpleNamespace(processes={}, commands=[])
 MODULE.sys.stdin = SimpleNamespace(isatty=lambda: False)
 try:
     try:
-        MODULE.review_ready_pair(review_attempt, 1, automated=False)
+        MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt)
     except MODULE.ProofFailure:
         pass
     else:
         raise AssertionError("live measurement accepted without a human-present terminal")
 
+    MODULE.sys.stdin = SimpleNamespace(isatty=lambda: False)
+    MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt, automated=True)
+
     MODULE.sys.stdin = SimpleNamespace(isatty=lambda: True, readline=lambda: "PASS\n")
-    MODULE.select.select = lambda *_args: ([MODULE.sys.stdin], [], [])
-    MODULE.review_ready_pair(review_attempt, 1, automated=False)
+    MODULE.role.select.select = lambda *_args: ([MODULE.sys.stdin], [], [])
+    MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt)
 
     MODULE.sys.stdin = SimpleNamespace(isatty=lambda: True, readline=lambda: "NO\n")
     try:
-        MODULE.review_ready_pair(review_attempt, 1, automated=False)
+        MODULE.role.review("ManualReentryReadyReview 1/3", review_attempt)
     except MODULE.ProofFailure:
         pass
     else:
         raise AssertionError("manual review accepted a response other than PASS")
 finally:
-    MODULE.select.select = original_select
+    MODULE.role.select.select = original_select
     MODULE.sys.stdin = original_stdin
+
+old_peer_adapter = MODULE.os.environ.pop("MIAZCORE_PEER_REENTRY_TEST_ADAPTER", None)
+old_role_adapter = MODULE.os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER")
+MODULE.os.environ["MIAZCORE_ROLE_PROOF_TEST_ADAPTER"] = "1"
+try:
+    try:
+        MODULE.main()
+    except MODULE.ProofFailure as error:
+        if "caller-controlled adapters" not in str(error):
+            raise
+    else:
+        raise AssertionError("live measurement accepted the shared proof test adapter")
+finally:
+    MODULE.os.environ.pop("MIAZCORE_ROLE_PROOF_TEST_ADAPTER", None)
+    if old_role_adapter is not None:
+        MODULE.os.environ["MIAZCORE_ROLE_PROOF_TEST_ADAPTER"] = old_role_adapter
+    if old_peer_adapter is not None:
+        MODULE.os.environ["MIAZCORE_PEER_REENTRY_TEST_ADAPTER"] = old_peer_adapter
 
 print("peer re-entry sample contract passed")

@@ -244,9 +244,9 @@ def check_review_children(attempt: Attempt) -> None:
             raise ProofFailure("review child lost MovementReady")
 
 
-def review(label: str, attempt: Attempt) -> None:
+def review(label: str, attempt: Attempt, *, automated: bool = False) -> None:
     check_review_children(attempt)
-    if os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER") == "1": return
+    if automated or os.environ.get("MIAZCORE_ROLE_PROOF_TEST_ADAPTER") == "1": return
     if not sys.stdin.isatty(): raise ProofFailure(f"{label} requires an interactive reviewer")
     timeout = int(os.environ.get("MIAZCORE_ROLE_PROOF_REVIEW_TIMEOUT_SECONDS", "600"))
     if timeout < 1: raise ProofFailure("manual review timeout is invalid")
