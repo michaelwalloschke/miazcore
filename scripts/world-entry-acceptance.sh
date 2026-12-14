@@ -19,9 +19,11 @@ cd "$root"
     exit 65
 }
 candidate_sha="$(git rev-parse HEAD)"
-attempt="artifacts/world-entry-attempts/$(date -u +%Y%m%dT%H%M%SZ)-${candidate_sha:0:12}"
+mkdir -p artifacts/world-entry-attempts
+attempt="$(mktemp -d "artifacts/world-entry-attempts/$(date -u +%Y%m%dT%H%M%SZ)-${candidate_sha:0:12}.XXXXXX")"
 bundle="artifacts/world-entry-acceptance/$(basename "$attempt")"
-mkdir -p "$attempt/logs"
+proof_output="$root/$attempt/proof-output"
+mkdir -p "$attempt"/{logs,sidecars}
 printf '%s\n' "$candidate_sha" >"$attempt/candidate_sha"
 
 run_gate() {
@@ -36,36 +38,29 @@ run_gate() {
     fi
 }
 
-retain_sidecars() {
-    local gate="$1"; shift
-    local destination="$attempt/sidecars"
-    mkdir -p "$destination"
-    for source in "$@"; do
-        [[ -f "$source" ]] || {
-            echo "World-entry Acceptance $gate gate did not retain required semantic evidence: $source" >&2
-            exit 1
-        }
-        cp "$source" "$destination/$(basename "$source")"
-    done
+retain_sidecar() {
+    local gate="$1" source="$proof_output/$2" destination="$attempt/sidecars/$3"
+    [[ -f "$source" ]] || {
+        echo "World-entry Acceptance $gate gate did not retain required semantic evidence: $source" >&2
+        exit 1
+    }
+    mv "$source" "$destination"
 }
 
 run_gate deterministic cargo test --locked -p client_protocol --tests
 run_gate session cargo test --locked -p client_session
 run_gate bevy scripts/check.sh
-run_gate metal scripts/render-smoke.sh
-retain_sidecars metal artifacts/render-smoke/offline-diagnostic-world.png artifacts/render-smoke/offline-diagnostic-world.json
-mv "$attempt/sidecars/offline-diagnostic-world.png" "$attempt/sidecars/metal.png"
-mv "$attempt/sidecars/offline-diagnostic-world.json" "$attempt/sidecars/metal.json"
+MIAZCORE_PROOF_OUTPUT_DIR="$proof_output" run_gate metal scripts/render-smoke.sh
+retain_sidecar metal offline-diagnostic-world.png metal.png
+retain_sidecar metal offline-diagnostic-world.json metal.json
 run_gate live-character scripts/live-character-selection.sh
 # ScreenCaptureKit captures these proofs only when the client remains a direct
 # child of the permission-bearing desktop process.
-run_gate live-proof scripts/persisted-movement-smoke.sh
-retain_sidecars live-proof artifacts/persisted-movement-smoke.json
-mv "$attempt/sidecars/persisted-movement-smoke.json" "$attempt/sidecars/persisted-movement.json"
-run_gate live-negatives scripts/persisted-movement-negative-probes.sh
-retain_sidecars live-negatives artifacts/persisted-movement-short-negative.json artifacts/persisted-movement-reconnect-unavailable.json
-mv "$attempt/sidecars/persisted-movement-short-negative.json" "$attempt/sidecars/negative-short.json"
-mv "$attempt/sidecars/persisted-movement-reconnect-unavailable.json" "$attempt/sidecars/negative-reconnect.json"
+MIAZCORE_PROOF_OUTPUT_DIR="$proof_output" run_gate live-proof scripts/persisted-movement-smoke.sh
+retain_sidecar live-proof persisted-movement-smoke.json persisted-movement.json
+MIAZCORE_PROOF_OUTPUT_DIR="$proof_output" run_gate live-negatives scripts/persisted-movement-negative-probes.sh
+retain_sidecar live-negatives persisted-movement-short-negative.json negative-short.json
+retain_sidecar live-negatives persisted-movement-reconnect-unavailable.json negative-reconnect.json
 
 python3 scripts/validate-acceptance-evidence.py curate "$bundle" "$candidate_sha" "$manual_attestation" "$attempt"
 python3 scripts/validate-acceptance-evidence.py validate "$bundle"

@@ -5,9 +5,10 @@ miazcore_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 miazcore_lock_dir="$miazcore_root/.scratch/learning-client/.realm-test.lock"
 cd "$miazcore_root"
 
-miazcore_image="artifacts/persisted-movement-smoke.png"
-miazcore_log="artifacts/persisted-movement-smoke.log"
-mkdir -p artifacts
+miazcore_output_dir="${MIAZCORE_PROOF_OUTPUT_DIR:-artifacts}"
+miazcore_image="$miazcore_output_dir/persisted-movement-smoke.png"
+miazcore_log="$miazcore_output_dir/persisted-movement-smoke.log"
+mkdir -p "$miazcore_output_dir"
 
 if ! mkdir "$miazcore_lock_dir" 2>/dev/null; then
     echo "Persisted Movement smoke is already owned by another process" >&2

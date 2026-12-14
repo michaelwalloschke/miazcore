@@ -4,7 +4,7 @@
 
 A private learning project for building a small, original game client that speaks to an AzerothCore Wrath of the Lich King 3.3.5a server.
 
-> **Current status:** the reproducible local AzerothCore Reference Realm and the first five production Learning Client slices are implemented. The Bevy Diagnostic World now drives the complete production entry command through authenticated world entry to `MovementReady`, projects real sanitized Entry Anchor/run-speed/session evidence, and exits cleanly without publishing movement. Networked movement and Movement Proof remain later slices. Everything under `.scratch/learning-client/prototypes/` is disposable evidence, not production code.
+> **Current status:** World-entry Acceptance, including persisted Movement Proof, passed on `15d5839`. The bounded two-client macOS Shared-Host Realm Replication proof passed on `5ea0169`. These are historical candidate-specific results, not a PASS on current `main`. Clean Peer Re-entry has measurement tooling but no accepted live result. Everything under `.scratch/learning-client/prototypes/` is disposable evidence, not production code.
 
 ## What this project is
 
@@ -28,11 +28,11 @@ No Blizzard client installation, data files, terrain, models, audio, or interfac
 | Reference Realm | Implemented and proven | A repository-owned, six-service Docker Compose stack with pinned AzerothCore images, deterministic fixture provisioning, health checks, and a real protocol smoke test |
 | Protocol contract | Character-selection path implemented | Independent build-12340 login/world fixtures, SRP6, both authentication exchanges, realm and character decoding, and independently stateful encrypted header streams are production-tested |
 | Client architecture | Live Diagnostic World worker implemented | A four-package workspace enforces engine-free protocol/session layers; dedicated headless and live-diagnostic targets use private transport, clock, and entropy ports beneath the bounded semantic boundary |
-| Diagnostic experience | Live entry implemented | The production viewport-first cockpit renders project-owned primitives, real Entry Anchor/Realm-observed diagnostics, controls, and semantic events through `MovementReady` without publishing movement |
+| Diagnostic experience | Live entry and bounded movement implemented | The Diagnostic World renders project-owned geometry, separates Rendered, Submitted, and Realm-observed Pose, and presents one Realm-replicated Avatar in the Fixture Pair scenario |
 | Engine/platform path | Implemented foundation | The production shell renders on Apple Silicon Metal, runs headless adapter tests, and compile-checks the Windows MSVC target |
-| Production Learning Client | Slice 5 complete | The Bevy client exposes one configured **Connect & Enter Reference Realm** action, then projects live sanitized session state and retains the Movement-ready Diagnostic World until clean application shutdown |
+| Verification | Historical macOS acceptance | [World-entry Acceptance](.scratch/learning-client/issues/19-harden-world-entry-acceptance.md) and [Shared-Host replication evidence](docs/shared-host-replication-evidence.md) record different exact candidates and scope |
 
-The headless Learning Client can stop after authenticated realm discovery or continue through a fresh world connection. The extended target verifies the build-12340 world challenge, authenticates the encrypted session, consumes complete character records, selects exactly one configured `Miaztest`, enters the world, and reaches `MovementReady`. The Bevy application exposes one complete entry action and projects only sanitized identity, phase, Entry Anchor, Realm-observed Pose, run speed, queue counters, and semantic events. It keeps movement publication disabled; prediction, movement packets, and Movement Proof remain later frontiers.
+The headless verification targets stop at defined entry stages. The default Bevy client retains the live World session and enables bounded movement at `MovementReady`. Movement Proof compares the final stopped Submitted Pose with the Realm-observed Pose after a saving logout and fresh login.
 
 ## Architecture
 
@@ -56,7 +56,7 @@ The responsibilities are intentionally strict:
 
 - `client_protocol` is the engine-free byte boundary. It owns the build-12340 login and world authentication codecs, realm and character decoders, SRP6 proof verification, complete world framing, and independent inbound/outbound encrypted-header state.
 - `client_session` owns immutable configuration, zeroizing credentials and session keys, semantic state, bounded queues, and session lifecycle. Its headless and live-Diagnostic targets own blocking login/world transport and ordered state, with private transport, monotonic-clock, and entropy ports for deterministic tests.
-- `client_bevy` owns only user input, presentation/interpolation, placeholder rendering, camera control, and redacted diagnostics. It projects the `MovementReady` semantic boundary but cannot publish movement; engine-independent prediction remains a later `client_session` capability.
+- `client_bevy` owns input, presentation, camera control, and redacted diagnostics. It sends movement intent through the semantic boundary; `client_session` owns prediction and frame submission.
 - `learning_client` composes those layers without hiding protocol or retry behavior.
 
 Control messages use a lossless FIFO with capacity 16 plus a latest-value movement intent. Session output uses a lossless FIFO with capacity 64 plus a latest-value client snapshot. The Bevy side processes systems in the order **Ingress → Input → Presentation → Camera → Diagnostics**.
@@ -115,10 +115,10 @@ cargo run --locked -p learning_client
 Click **Connect & Enter Reference Realm** once. The application drives the one
 complete `StartEntry` operation, shows each sanitized session stage, then renders
 the project-owned placeholder at the real Entry Anchor after `MovementReady`.
-Realm-observed and Rendered Pose are deliberately labelled separately even while
-they coincide at entry; Submitted Pose remains unavailable and the viewport
-states that movement publication is disabled. Camera orbit, zoom, focus, and
-window controls remain available throughout entry.
+Realm-observed and Rendered Pose are labelled separately even when they
+coincide at entry. Submitted Pose becomes available only after the client
+writes a movement frame. Camera orbit, zoom, focus, and window controls
+remain available throughout entry.
 
 Run the reset-scoped Metal proof for this live path:
 
@@ -173,8 +173,8 @@ This production session selects `Miaztest`, sends `CMSG_PLAYER_LOGIN`, validates
 the Entry Anchor against the selected character and authoritative self create,
 retains the realm-provided run speed, and completes time and no-flight
 acknowledgements. It must emit `MovementReady` exactly once, submit no movement,
-disconnect cleanly, and leave the realm healthy. Prediction, movement packets,
-and Movement Proof remain deferred; the live Bevy connection is covered above.
+disconnect cleanly, and leave the realm healthy. This headless gate stops at
+readiness; it does not exercise movement or Movement Proof.
 
 ### Reference Realm prerequisites
 
@@ -182,7 +182,7 @@ On Apple Silicon, the proven host setup is:
 
 - Docker Desktop using the **Apple Virtualization Framework** with **Rosetta** enabled;
 - Docker Compose;
-- Bash, OpenSSL, and Python 3;
+- Bash, OpenSSL, and Python 3.11 or newer for the verification scripts;
 - about 20 GB of free disk; and
 - outbound access to Docker Hub and GitHub Releases.
 
@@ -244,7 +244,7 @@ The generated account password is stored locally in `infra/azerothcore/secrets/f
 
 | Command | Effect |
 | --- | --- |
-| `init-secrets` | Creates or retains four ignored secret files with mode `0600` |
+| `init-secrets` | Creates or retains eight ignored secret files with mode `0600` |
 | `up` | Validates configuration, pulls locked images, initializes data and databases, provisions the fixture, starts the servers, and runs health checks |
 | `health` | Checks Compose state, both host sockets, realm metadata, account state, and the exact fixture character |
 | `smoke` | Performs a real SRP6 login, realm discovery, world authentication, and exact single-character enumeration |
@@ -262,17 +262,8 @@ The reset implementation verifies both the project label and the expected volume
 
 ### Configuration
 
-The defaults are local-only. Copy [`infra/azerothcore/.env.example`](infra/azerothcore/.env.example) to the ignored `infra/azerothcore/.env` only when an override is needed:
-
-```dotenv
-MIAZCORE_REALM_ADDRESS=127.0.0.1
-MIAZCORE_COMPOSE_PROJECT=miazcore-reference-realm
-```
-
-- `MIAZCORE_REALM_ADDRESS` controls the address advertised by the realm.
-- `MIAZCORE_COMPOSE_PROJECT` controls the Compose project and volume-name prefix.
-
-Only the login and world ports are published, both on `127.0.0.1`. MySQL stays on the private Compose network. Do not change the advertised address or bind ports casually; a future Windows-client path will require an explicit network and security decision.
+<!-- Canonical project and endpoint policy from infra/azerothcore/realm and compose.yaml. -->
+The Reference Realm uses the fixed Compose project `miazcore-reference-realm`. The launcher rejects `MIAZCORE_COMPOSE_PROJECT` and `MIAZCORE_REALM_ADDRESS` overrides, including in `.env`. Only the login and world ports are published, both on `127.0.0.1`. MySQL stays on the private Compose network. Do not run live gates concurrently from separate checkouts: they address the same Compose project.
 
 ### Secrets
 
@@ -282,6 +273,8 @@ Only the login and world ports are published, both on `127.0.0.1`. MySQL stays o
 - `database-root-password`
 - `fixture-account`
 - `fixture-password`
+- `fixture-pair-a-account` and `fixture-pair-a-password`
+- `fixture-pair-b-account` and `fixture-pair-b-password`
 
 The committed Compose file refers only to the filenames. Never commit their contents. See the [secrets notes](infra/azerothcore/secrets/README.md) for the exact boundary.
 
@@ -443,7 +436,7 @@ It intentionally excludes:
 - vendoring or maintaining an AzerothCore fork; and
 - public distribution or release-readiness work.
 
-Windows runtime validation comes before a later multiplayer milestone. Gameplay and multiplayer branches begin only after the World-entry Slice has passed its complete verification contract.
+The separate Shared-Host Realm Replication milestone is macOS-only and loopback-only. Windows runtime, LAN, and broader multiplayer still require their own acceptance gates.
 
 ## Further reading
 

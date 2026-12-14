@@ -91,8 +91,6 @@ def validate_sample_record(sample: dict[str, Any]) -> None:
         raise role.ProofFailure("second Pair B process started before both re-entry gates")
     if observations[6]["monotonic_ns"] < observations[5]["monotonic_ns"] or observations[7]["monotonic_ns"] < observations[5]["monotonic_ns"]:
         raise role.ProofFailure("Pair B return observations predate its new process")
-    if observations[7]["monotonic_ns"] < observations[6]["monotonic_ns"]:
-        raise role.ProofFailure("Pair B return Created preceded MovementReady")
     if observations[8]["monotonic_ns"] < max(observations[6]["monotonic_ns"], observations[7]["monotonic_ns"]):
         raise role.ProofFailure("bounded move began before re-entry was observed")
     if not observations[8]["monotonic_ns"] <= observations[9]["monotonic_ns"] <= observations[10]["monotonic_ns"]:
@@ -231,36 +229,31 @@ def wait_initial_pair(attempt: MeasurementAttempt) -> tuple[dict[str, Any], dict
 
 
 def wait_reentry_ready_and_created(attempt: MeasurementAttempt, removed_sequence: int, guid: str) -> tuple[dict[str, Any], dict[str, Any], int, int]:
-    ready_at: int | None = None
-    created_at: int | None = None
-    found_ready: dict[str, Any] | None = None
-    found_created: dict[str, Any] | None = None
+    observed_ready: tuple[dict[str, Any], int] | None = None
+    observed_created: tuple[dict[str, Any], int] | None = None
 
-    def observe() -> tuple[dict[str, Any], dict[str, Any]] | None:
-        nonlocal ready_at, created_at, found_ready, found_created
-        require_child(attempt, "pair-a")
+    def observe() -> tuple[dict[str, Any], dict[str, Any], int, int] | None:
+        nonlocal observed_ready, observed_created
+        a = require_child(attempt, "pair-a")
+        if attempt.processes["pair-b"].poll() is not None:
+            raise role.ProofFailure("Pair B return process exited during entry")
         b = read_if_ready(attempt, "pair-b")
-        if b is None:
-            if attempt.processes["pair-b"].poll() is not None:
-                raise role.ProofFailure("Pair B return process exited during entry")
-            return None
-        if b["terminal"]["state"] == "failed":
+        if b is not None and b["terminal"]["state"] == "failed":
             raise role.ProofFailure("Pair B return process failed during entry")
+        created = role.event_after(a, removed_sequence, "remote-created", guid) if observed_created is None else None
         now = time.monotonic_ns()
-        if b["movement_ready"] and b["entry_anchor"] is not None and ready_at is None:
-            found_ready, ready_at = b, now
-        a = read_if_ready(attempt, "pair-a")
-        if a is None:
+        if observed_ready is None and b is not None and b["movement_ready"]:
+            observed_ready = b, now
+        if created is not None:
+            observed_created = created, now
+        if observed_ready is None or observed_created is None:
             return None
-        created = role.event_after(a, removed_sequence, "remote-created", guid)
-        if created is not None and created_at is None:
-            found_created, created_at = created, now
-        if found_ready is not None and found_created is not None:
-            return found_ready, found_created
-        return None
+        ready, ready_ns = observed_ready
+        created, created_ns = observed_created
+        return ready, created, ready_ns, created_ns
 
-    (ready, created), _ = wait_for(observe, CREATE_NS, "Pair B re-entry MovementReady/Created timed out")
-    return ready, created, int(ready_at), int(created_at)
+    result, _ = wait_for(observe, CREATE_NS, "Pair B re-entry MovementReady/Created timed out")
+    return result
 
 
 def event_after(attempt: MeasurementAttempt, profile: str, sequence: int, kind: str, guid: str) -> dict[str, Any] | None:
@@ -661,7 +654,14 @@ def main() -> int:
                 for record in records
             ],
             "final_realm_health": "passed",
-            "timing_semantics": "Controller-side monotonic observations; sidecar timestamps are polled every 10 ms (equal values are polling-resolution ties), and fixture-offline success is bounded by the Realm helper's 1 s polling interval.",
+            "timing_semantics": (
+                "Timestamps use the controller's monotonic clock, not client or Realm event times. "
+                "The return and observer sidecars are read independently, with 10 ms sleeps between unfinished polls. "
+                "movement_ready_to_created_ns is the signed difference of the first polls seeing Created and MovementReady: "
+                "negative when Created is seen first, zero if seen in the same poll, positive when MovementReady is seen first. "
+                "The maximum is taken over those signed values. "
+                "Fixture-offline success is bounded by the Realm helper's 1 s polling interval."
+            ),
         }
         role.atomic_json(attempt_dir / "measurement.json", summary)
         subjects = {

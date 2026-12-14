@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("measure-peer-reentry.py")
@@ -69,8 +70,68 @@ def rejected(change) -> None:
     raise AssertionError("invalid peer re-entry sample was accepted")
 
 
-MODULE.validate_sample_record(sample())
-rejected(lambda value: value["observations"][7].update(monotonic_ns=59))
+def check_reentry_polling(created_poll: int, ready_poll: int, expected_delta_ns: int) -> None:
+    with tempfile.TemporaryDirectory(prefix="peer-reentry-order-") as directory:
+        root = Path(directory)
+        observer_path, return_path = root / "pair-a.json", root / "pair-b.json"
+        guid_a, guid_b = "00000000000000aa", "00000000000000bb"
+        process = SimpleNamespace(poll=lambda: None)
+        attempt = SimpleNamespace(
+            attempt_id="test", processes={"pair-a": process, "pair-b": process},
+            sidecar={"pair-a": observer_path, "pair-b": return_path}.__getitem__,
+        )
+        tick = 0
+
+        def publish_sidecars() -> None:
+            events = [{
+                "sequence": 3, "kind": "remote-created", "submitted": None,
+                "remote": {"guid": guid_b, "realm_observed_pose": pose(1.0), "fault_category": None},
+            }] if tick >= created_poll else []
+            for profile, path, guid, client_events in (
+                ("pair-a", observer_path, guid_a, events),
+                ("pair-b", return_path, guid_b, []),
+            ):
+                if profile == "pair-b" and tick < ready_poll:
+                    continue
+                MODULE.role.atomic_json(path, {
+                    "schema": "miazcore.shared-host-replication-sidecar.v1", "attempt_id": "test",
+                    "profile": profile, "guid": guid, "entry_anchor": pose(1.0),
+                    "movement_ready": True, "events": client_events,
+                    "terminal": {"state": "active", "failure_category": None, "acknowledged_revision": None,
+                                 "command_result": None, "projection_snap_acknowledged": False},
+                })
+
+        def advance(_seconds: float) -> None:
+            nonlocal tick
+            tick += 1
+            publish_sidecars()
+
+        publish_sidecars()
+        clock = SimpleNamespace(monotonic_ns=lambda: 1 + tick * 10_000_000, sleep=advance)
+        with patch.object(MODULE, "time", clock):
+            ready, created, ready_ns, created_ns = MODULE.wait_reentry_ready_and_created(attempt, 2, guid_b)
+
+        assert ready["guid"] == guid_b and created["sequence"] == 3
+        assert created_ns - ready_ns == expected_delta_ns, (created_ns, ready_ns)
+
+
+check_reentry_polling(created_poll=0, ready_poll=2, expected_delta_ns=-20_000_000)
+check_reentry_polling(created_poll=1, ready_poll=1, expected_delta_ns=0)
+check_reentry_polling(created_poll=2, ready_poll=0, expected_delta_ns=20_000_000)
+
+def observe_created(value: dict, created_ns: int, delta_ns: int) -> None:
+    value["observations"][7]["monotonic_ns"] = created_ns
+    value["timings"]["movement_ready_to_created_ns"] = delta_ns
+
+
+for created_ns, delta_ns in ((52, -8), (60, 0), (70, 10)):
+    record = sample()
+    observe_created(record, created_ns, delta_ns)
+    MODULE.validate_sample_record(record)
+
+rejected(lambda value: observe_created(value, created_ns=49, delta_ns=-11))
+rejected(lambda value: observe_created(value, created_ns=73, delta_ns=13))
+rejected(lambda value: observe_created(value, created_ns=52, delta_ns=8))
 rejected(lambda value: value["sessions"]["pair-b-return"].update(guid="00000000000000cc"))
 rejected(lambda value: value["sessions"]["pair-b-return"].update(pid=101))
 rejected(lambda value: value["observations"][5].update(monotonic_ns=35))

@@ -441,6 +441,8 @@ fn capture_render_proof(
             .expect("proof sidecar should be writable");
         info!("rendered proof saved to {}", proof.output.display());
         exit.write(AppExit::Success);
+    } else if proof.frame > capture_frame.saturating_add(TIMEOUT_FRAME) {
+        panic!("timed out while waiting for the rendered proof artifact");
     } else if !proof.requested && proof.frame >= capture_frame && presentation_settled {
         match proof.backend {
             CaptureBackend::Bevy => {
@@ -466,8 +468,6 @@ fn capture_render_proof(
             // to `output`. Keep presenting Metal content until then.
             CaptureBackend::External => {}
         }
-    } else if proof.frame > capture_frame.saturating_add(TIMEOUT_FRAME) {
-        panic!("timed out while waiting for the rendered proof artifact");
     }
 }
 
@@ -647,6 +647,63 @@ mod tests {
         PERSISTED_PROOF_TIMEOUT, RenderProofMode, json_string, persisted_proof_stop_due,
         persisted_proof_timed_out, proof_sidecar,
     };
+
+    #[test]
+    fn external_capture_times_out_if_the_adapter_never_acknowledges() {
+        use bevy::prelude::App;
+        use client_session::{BoundaryError, ClientEvent, ControlCommand, MovementIntent};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        struct OfflineProofSession(ClientSnapshot);
+
+        impl crate::DiagnosticSession for OfflineProofSession {
+            fn snapshot(&self) -> ClientSnapshot {
+                self.0.clone()
+            }
+            fn drain_events(&self) -> Vec<ClientEvent> {
+                Vec::new()
+            }
+            fn send_control(&self, _: ControlCommand) -> Result<(), BoundaryError> {
+                panic!("offline render proof must not publish a control");
+            }
+            fn publish_movement_intent(&self, _: MovementIntent) -> Result<(), BoundaryError> {
+                panic!("offline render proof must not publish movement");
+            }
+            fn diagnostic_mode(&self) -> DiagnosticMode {
+                DiagnosticMode::Offline
+            }
+        }
+
+        let identity = SanitizedIdentity::new(1, "Realm", "Local", 12_340).unwrap();
+        let output = std::env::temp_dir().join(format!(
+            "miazcore-external-capture-timeout-{}.png",
+            std::process::id()
+        ));
+        let ready = output.with_extension("ready");
+        let mut app = App::new();
+        app.insert_resource(crate::SessionBridge::new(OfflineProofSession(
+            ClientSnapshot::offline(identity),
+        )))
+        .init_resource::<DiagnosticView>()
+        .init_resource::<DiagnosticPresentation>()
+        .init_resource::<crate::camera::CameraRig>()
+        .add_plugins(super::RenderProofPlugin::external(output, false));
+        {
+            let mut proof = app.world_mut().resource_mut::<super::RenderProofState>();
+            proof.scripted = true;
+            proof.capture_not_before = Some(Instant::now());
+            proof.frame = super::CAPTURE_FRAME + super::TIMEOUT_FRAME - 1;
+        }
+        app.update();
+        assert!(ready.is_file());
+        let next_frame = catch_unwind(AssertUnwindSafe(|| app.update()));
+        std::fs::remove_file(ready).unwrap();
+        let timeout = next_frame.expect_err("the first frame past the deadline must fail");
+        assert_eq!(
+            timeout.downcast_ref::<&str>().copied(),
+            Some("timed out while waiting for the rendered proof artifact")
+        );
+    }
 
     #[test]
     fn persisted_proof_timeout_is_elapsed_time_not_rendered_frame_count() {

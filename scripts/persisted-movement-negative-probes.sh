@@ -8,7 +8,8 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 lock_dir="$root/.scratch/learning-client/.realm-test.lock"
 cd "$root"
 
-mkdir -p artifacts
+output_dir="${MIAZCORE_PROOF_OUTPUT_DIR:-artifacts}"
+mkdir -p "$output_dir"
 if ! mkdir "$lock_dir" 2>/dev/null; then
     echo "Persisted Movement negative probes are already owned by another process" >&2
     exit 75
@@ -26,7 +27,13 @@ cleanup() {
     fi
     rmdir "$lock_dir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+reset_realm() {
+    MIAZCORE_REALM_LOCK_HELD=1 ./infra/azerothcore/realm reset-state --yes
+}
 
 wait_for_realm_health() {
     # AzerothCore can retain the recently disconnected fixture character as
@@ -42,9 +49,9 @@ wait_for_realm_health() {
     return 1
 }
 
-short_image="artifacts/persisted-movement-short-negative.png"
-short_log="artifacts/persisted-movement-short-negative.log"
-MIAZCORE_REALM_LOCK_HELD=1 ./infra/azerothcore/realm reset-state --yes
+short_image="$output_dir/persisted-movement-short-negative.png"
+short_log="$output_dir/persisted-movement-short-negative.log"
+reset_realm
 wait_for_realm_health
 scripts/macos-compositor-proof.sh "$short_image" \
     --persisted-movement-short-negative-external-proof-output "$short_log"
@@ -64,13 +71,13 @@ print("short-move negative probe passed: zero-distance stopped pose was rejected
 PY
 wait_for_realm_health
 
-fault_output="artifacts/persisted-movement-reconnect-unavailable.png"
-fault_log="artifacts/persisted-movement-reconnect-unavailable.log"
+fault_output="$output_dir/persisted-movement-reconnect-unavailable.png"
+fault_log="$output_dir/persisted-movement-reconnect-unavailable.log"
 fault_stage="${fault_output%.*}.stage"
 fault_ack="${fault_output%.*}.ack"
 fault_sidecar="${fault_output%.*}.json"
 rm -f "$fault_output" "$fault_stage" "$fault_ack" "$fault_sidecar"
-./infra/azerothcore/realm reset-state --yes
+reset_realm
 wait_for_realm_health
 cargo build --locked -p learning_client >"$fault_log" 2>&1
 WGPU_BACKEND=metal RUST_LOG=info target/debug/learning_client \

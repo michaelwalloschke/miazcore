@@ -16,8 +16,11 @@ new deadline from one sample or broaden unrelated tolerances.
 
 ## Answer criteria
 
-- Start the new interval at the second Pair B session's `MovementReady` and end
-  it at Pair A's real Realm-observed `Created` for the same GUID.
+- Use the parent's signed observation of same-GUID `Created` minus the second
+  Pair B session's `MovementReady`. A negative sample means the parent saw
+  `Created` first; zero means both were first seen in one poll. Neither
+  establishes the Realm's emission timing. An already observed `Created`
+  needs no additional wait once Pair B is ready.
 - Use Ticket 01's three complete reset-scoped samples and observed update
   cadence to choose a deterministic allowance and document its derivation.
 - Keep the existing same-map and 0.25 m Create-pose and terminal-move

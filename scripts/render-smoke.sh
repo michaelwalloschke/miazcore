@@ -2,7 +2,7 @@
 set -euo pipefail
 
 miazcore_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-miazcore_output_dir="${1:-$miazcore_root/artifacts/render-smoke}"
+miazcore_output_dir="${1:-${MIAZCORE_PROOF_OUTPUT_DIR:-$miazcore_root/artifacts/render-smoke}}"
 miazcore_image="$miazcore_output_dir/offline-diagnostic-world.png"
 miazcore_sidecar="$miazcore_output_dir/offline-diagnostic-world.json"
 miazcore_log="$miazcore_output_dir/renderer.log"

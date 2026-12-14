@@ -14,6 +14,7 @@ infra/azerothcore/realm down
 
 `reset-state` removes only the Compose-labeled database volume and keeps the verified server-data cache. `reset-all` also removes that cache. Both prompt unless passed `--yes`; both enumerate and re-check exact labels before deletion.
 
-Only `127.0.0.1:3724` and `127.0.0.1:8085` are published. Database traffic and the approximately 1.2 GB compressed server-data asset remain internal. Override the advertised realm address with `MIAZCORE_REALM_ADDRESS` in an ignored `.env` only when deliberately testing a later remote-client path.
+<!-- Canonical project and endpoint policy from realm and compose.yaml. -->
+Only `127.0.0.1:3724` and `127.0.0.1:8085` are published. Database traffic and the approximately 1.2 GB compressed server-data asset remain internal. The launcher rejects advertised-address and Compose-project overrides. Run live gates from only one checkout at a time; they use the same Compose project.
 
 `smoke` performs a real build-12340 SRP6 login, authenticated realm discovery, world-session authentication, and exact single-character enumeration without printing credentials or session material. `tools/bootstrap_character.py --create` is reserved for regenerating the player-dump fixture against an empty character database.

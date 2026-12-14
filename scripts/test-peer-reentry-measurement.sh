@@ -49,6 +49,7 @@ assert data['test_only'] is True
 assert len(data['samples']) == 3
 assert data['same_guid_recreated'] is True
 assert len(data['observed_update_cadence_ns']) == 3
+assert data['movement_ready_to_created_ns'] == [sample['timings']['movement_ready_to_created_ns'] for sample in data['samples']]
 assert data['maximum_movement_ready_to_created_ns'] == max(data['movement_ready_to_created_ns'])
 provenance = json.loads((root / 'provenance.json').read_text())
 assert provenance['test_only'] is True

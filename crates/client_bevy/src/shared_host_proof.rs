@@ -282,6 +282,36 @@ impl From<client_session::WorldPose> for Pose {
     }
 }
 
+struct AwaitingRoleStop {
+    snapshot_revision: u64,
+    after_sequence: u64,
+    submitted_pose: Option<client_session::WorldPose>,
+}
+
+impl AwaitingRoleStop {
+    fn observe(
+        &mut self,
+        events: &[ClientEvent],
+        snapshot: &client_session::ClientSnapshot,
+    ) -> bool {
+        // The bridge reads the snapshot before draining events, so the stop
+        // event can arrive one frame before the snapshot that confirms it.
+        if let Some(pose) = events.iter().rev().find_map(|event| match event.kind {
+            ClientEventKind::MovementSubmitted {
+                pose,
+                stopped: true,
+            } if event.sequence > self.after_sequence => Some(pose),
+            _ => None,
+        }) {
+            self.submitted_pose = Some(pose);
+        }
+        snapshot.queue_counters.snapshot_revision > self.snapshot_revision
+            && snapshot.submitted_pose_is_stopped
+            && self.submitted_pose.is_some()
+            && snapshot.submitted_pose == self.submitted_pose
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)] // explicit bounded proof lifecycle latches
 #[derive(Resource)]
 struct SharedHostProofState {
@@ -290,8 +320,7 @@ struct SharedHostProofState {
     acknowledged: Option<AcceptedCommand>,
     pending: Option<AcceptedCommand>,
     role_turn_started: Option<Instant>,
-    stop_requested_snapshot_revision: Option<u64>,
-    stop_requested_after_sequence: u64,
+    awaiting_role_stop: Option<AwaitingRoleStop>,
     projection_snap: bool,
     projection_snap_restore_at: Option<Instant>,
     role_turn_completed: bool,
@@ -314,8 +343,7 @@ impl SharedHostProofState {
             acknowledged: None,
             pending: None,
             role_turn_started: None,
-            stop_requested_snapshot_revision: None,
-            stop_requested_after_sequence: 0,
+            awaiting_role_stop: None,
             projection_snap: false,
             projection_snap_restore_at: None,
             role_turn_completed: false,
@@ -343,6 +371,7 @@ impl SharedHostProofState {
         self.revision = accepted.revision;
         self.acknowledged = Some(accepted);
         self.pending = None;
+        self.awaiting_role_stop = None;
     }
 
     fn frozen_sidecar_path(&self, revision: u64) -> PathBuf {
@@ -382,6 +411,7 @@ fn drive_proof_controls(
         return;
     }
     if matches!(view.snapshot().phase, ClientPhase::Failed(_)) {
+        state.awaiting_role_stop = None;
         if let Some(failure) = view.snapshot().latest_failure.as_ref() {
             eprintln!(
                 "[shared-host-proof] client failure at {}: {}",
@@ -438,32 +468,24 @@ fn drive_proof_controls(
             state.terminal = TerminalState::Failed;
         } else {
             state.role_turn_started = None;
-            state.stop_requested_snapshot_revision =
-                Some(view.snapshot().queue_counters.snapshot_revision);
-            state.stop_requested_after_sequence = proof_ingress
-                .0
-                .last()
-                .map_or(state.last_event_sequence, |event| event.sequence);
+            state.awaiting_role_stop = Some(AwaitingRoleStop {
+                snapshot_revision: view.snapshot().queue_counters.snapshot_revision,
+                after_sequence: proof_ingress
+                    .0
+                    .last()
+                    .map_or(state.last_event_sequence, |event| event.sequence),
+                submitted_pose: None,
+            });
         }
         return;
     }
     if let Some(accepted) = state.pending
         && accepted.command == Command::PerformRoleTurn
         && state
-            .stop_requested_snapshot_revision
-            .is_some_and(|revision| {
-                view.snapshot().queue_counters.snapshot_revision > revision
-                    && view.snapshot().submitted_pose_is_stopped
-                    && view.snapshot().submitted_pose.is_some()
-            })
-        && has_post_stop_submission(
-            &proof_ingress.0,
-            state.stop_requested_after_sequence,
-            view.snapshot(),
-        )
+            .awaiting_role_stop
+            .as_mut()
+            .is_some_and(|stop| stop.observe(&proof_ingress.0, view.snapshot()))
     {
-        state.stop_requested_snapshot_revision = None;
-        state.stop_requested_after_sequence = 0;
         state.role_turn_completed = true;
         state.acknowledge(accepted);
         return;
@@ -561,17 +583,6 @@ fn revision_decision(
     } else {
         RevisionDecision::Reject
     }
-}
-
-fn has_post_stop_submission(
-    events: &[ClientEvent],
-    after_sequence: u64,
-    snapshot: &client_session::ClientSnapshot,
-) -> bool {
-    events.iter().any(|event| {
-        event.sequence > after_sequence
-            && matches!(event.kind, ClientEventKind::MovementSubmitted { pose, stopped: true } if snapshot.submitted_pose == Some(pose))
-    })
 }
 
 fn read_command(state: &SharedHostProofState) -> Result<Option<CommandEnvelope>, ()> {
@@ -850,32 +861,34 @@ mod tests {
         assert_eq!(settings.unfocused_mode, bevy::winit::UpdateMode::Continuous);
     }
 
+    struct NoMovementSession(client_session::ClientSnapshot);
+
+    impl crate::DiagnosticSession for NoMovementSession {
+        fn snapshot(&self) -> client_session::ClientSnapshot {
+            self.0.clone()
+        }
+        fn drain_events(&self) -> Vec<client_session::ClientEvent> {
+            Vec::new()
+        }
+        fn send_control(
+            &self,
+            _: client_session::ControlCommand,
+        ) -> Result<(), client_session::BoundaryError> {
+            panic!("test must not publish a control");
+        }
+        fn publish_movement_intent(
+            &self,
+            _: client_session::MovementIntent,
+        ) -> Result<(), client_session::BoundaryError> {
+            panic!("test must not publish movement");
+        }
+        fn diagnostic_mode(&self) -> crate::DiagnosticMode {
+            crate::DiagnosticMode::LiveEntry
+        }
+    }
+
     #[test]
     fn idle_acknowledgement_restores_projection_before_capture() {
-        struct NoMovementSession(client_session::ClientSnapshot);
-        impl crate::DiagnosticSession for NoMovementSession {
-            fn snapshot(&self) -> client_session::ClientSnapshot {
-                self.0.clone()
-            }
-            fn drain_events(&self) -> Vec<client_session::ClientEvent> {
-                Vec::new()
-            }
-            fn send_control(
-                &self,
-                _: client_session::ControlCommand,
-            ) -> Result<(), client_session::BoundaryError> {
-                panic!("idle must not publish a control");
-            }
-            fn publish_movement_intent(
-                &self,
-                _: client_session::MovementIntent,
-            ) -> Result<(), client_session::BoundaryError> {
-                panic!("idle must not publish movement");
-            }
-            fn diagnostic_mode(&self) -> crate::DiagnosticMode {
-                crate::DiagnosticMode::LiveEntry
-            }
-        }
         let root = temporary_directory("snap-restoration");
         let directory = root.join(".scratch/attempt-1/pair-a");
         fs::create_dir_all(&directory).unwrap();
@@ -998,25 +1011,78 @@ mod tests {
     }
 
     #[test]
-    fn post_stop_acknowledgement_requires_a_new_matching_submitted_event() {
+    fn role_turn_acknowledges_stop_when_the_matching_snapshot_arrives_a_frame_later() {
+        use crate::bridge::ProofEventIngress;
+        use client_session::{ClientEvent, ClientEventKind, ClientPhase, WorldPose};
+
+        let mut state = super::SharedHostProofState::new(SharedHostProofConfig {
+            profile: "pair-a",
+            directory: std::path::PathBuf::from("unused-proof-directory"),
+            attempt_id: "split-stop".to_owned(),
+        });
+        state.entry_requested = true;
+        state.pending = Some(super::AcceptedCommand {
+            revision: 1,
+            command: Command::PerformRoleTurn,
+            generation: super::command_generation(&fs::metadata(".").unwrap()),
+        });
+        state.awaiting_role_stop = Some(super::AwaitingRoleStop {
+            snapshot_revision: 10,
+            after_sequence: 8,
+            submitted_pose: None,
+        });
         let identity = client_session::SanitizedIdentity::new(1, "Realm", "Local", 12_340).unwrap();
-        let pose = client_session::WorldPose::origin(0);
         let mut snapshot = client_session::ClientSnapshot::offline(identity);
-        snapshot.submitted_pose = Some(pose);
+        snapshot.phase = ClientPhase::MovementReady;
+        let old_pose = WorldPose::origin(0);
+        let stopped_pose = WorldPose {
+            east: 3.0,
+            ..old_pose
+        };
+        snapshot.queue_counters.snapshot_revision = 11;
         snapshot.submitted_pose_is_stopped = true;
-        let matching = client_session::ClientEvent {
-            sequence: 8,
-            kind: client_session::ClientEventKind::MovementSubmitted {
+        snapshot.submitted_pose = Some(old_pose);
+        let stopped = |sequence, pose| ClientEvent {
+            sequence,
+            kind: ClientEventKind::MovementSubmitted {
                 pose,
                 stopped: true,
             },
         };
-        assert!(!super::has_post_stop_submission(
-            std::slice::from_ref(&matching),
-            8,
-            &snapshot
-        ));
-        assert!(super::has_post_stop_submission(&[matching], 7, &snapshot));
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(crate::SessionBridge::new(NoMovementSession(snapshot)))
+            .init_resource::<crate::DiagnosticView>()
+            .init_resource::<crate::remote_avatar::RemoteAvatarPresentation>()
+            .insert_resource(ProofEventIngress(vec![stopped(8, old_pose)]))
+            .insert_resource(state)
+            .add_systems(bevy::prelude::Update, super::drive_proof_controls);
+        let acknowledged = |app: &bevy::prelude::App| {
+            app.world()
+                .resource::<super::SharedHostProofState>()
+                .acknowledged
+        };
+
+        app.update();
+        assert!(acknowledged(&app).is_none());
+        app.world_mut().resource_mut::<ProofEventIngress>().0 = vec![stopped(9, stopped_pose)];
+        app.update();
+        assert!(acknowledged(&app).is_none());
+
+        app.world_mut()
+            .resource_mut::<ProofEventIngress>()
+            .0
+            .clear();
+        {
+            let mut view = app.world_mut().resource_mut::<crate::DiagnosticView>();
+            view.snapshot.queue_counters.snapshot_revision = 12;
+            view.snapshot.submitted_pose = Some(stopped_pose);
+        }
+        app.update();
+        let accepted = acknowledged(&app).unwrap();
+        assert_eq!(
+            (accepted.revision, accepted.command),
+            (1, Command::PerformRoleTurn)
+        );
     }
 
     #[test]
