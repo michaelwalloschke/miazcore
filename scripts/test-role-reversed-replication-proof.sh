@@ -130,7 +130,7 @@ if mode=='duplicate': windows[1]['window_id']=1
 if mode=='wrong-title': windows[1]['title']='another window'
 if mode=='dimensions': windows[1]['width']=1025
 if mode=='exit-race': os.kill(int(sys.argv[4]),signal.SIGTERM); time.sleep(.05)
-pathlib.Path(sys.argv[2]).write_text(json.dumps({'schema':'miazcore.pair-window-capture.v1','backend':'ScreenCaptureKit','windows':windows}))
+pathlib.Path(sys.argv[2]).write_text(json.dumps({'schema':'miazcore.pair-window-capture.v1','backend':'wrong' if mode=='wrong-backend' else {'darwin':'ScreenCaptureKit','linux':'Hyprland'}[sys.platform],'windows':windows}))
 PY
 EOF
   chmod +x "$path/infra/azerothcore/realm" "$path/bin/cargo" "$path/bin/rustc" "$path/target/debug/learning_client" "$path/scripts/fake-capture"
@@ -264,7 +264,7 @@ if FAKE_DELAY_TERMINAL=.6 run_proof "$late_terminal"; then fail "late terminal o
 bad_ack="$tmp/bad-ack"; fixture "$bad_ack"
 if FAKE_BAD_ACK=1 run_proof "$bad_ack"; then fail "wrong command acknowledgement was accepted"; fi
 
-for mode in nonpng empty black half-black near-empty duplicate wrong-title dimensions exit-race; do
+for mode in nonpng empty black half-black near-empty wrong-backend duplicate wrong-title dimensions exit-race; do
   invalid="$tmp/capture-$mode"; fixture "$invalid"
   if FAKE_CAPTURE_MODE="$mode" run_proof "$invalid"; then fail "$mode capture was accepted"; fi
   [[ "$(rg -c '^reset-state$' "$invalid/realm-calls")" == 2 ]] || fail "$mode capture did not recover exactly once"

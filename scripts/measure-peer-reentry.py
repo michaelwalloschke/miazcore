@@ -566,8 +566,8 @@ def main() -> int:
         if any(name in os.environ for name in override_names):
             raise role.ProofFailure("peer re-entry measurement does not accept caller-controlled adapters")
         adapter_root, adapter_realm, adapter_client, adapter_cargo = ROOT, str(ROOT / "infra/azerothcore/realm"), str(ROOT / "target/debug/learning_client"), "cargo"
-    if not test_adapter and sys.platform != "darwin":
-        raise role.ProofFailure("live peer re-entry measurement requires macOS")
+    if not test_adapter and sys.platform not in role.CAPTURE_HOSTS:
+        raise role.ProofFailure("live peer re-entry measurement requires macOS or Linux")
     ROOT = adapter_root
     role.ROOT = ROOT
     if not test_adapter:

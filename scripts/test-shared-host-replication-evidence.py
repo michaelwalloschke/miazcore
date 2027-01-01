@@ -13,6 +13,7 @@ import unittest
 import zlib
 
 CLI = Path(__file__).with_name('validate-shared-host-replication-evidence.py')
+BACKEND = {'darwin':'ScreenCaptureKit','linux':'Hyprland'}[sys.platform]
 CANDIDATE = 'a' * 40
 ATTEMPT = '20261005T120000Z-' + CANDIDATE[:12]
 SOURCES = {'candidate_sha', 'versions.json', 'commands.json', 'turns.json',
@@ -69,11 +70,11 @@ def fixture(root):
     write_json(root / 'turns.json', dict(schema=schema('turns'), attempt_id=ATTEMPT, turns=turns))
     png(root / 'capture.png',b'\0'+b'\x40\x80\x80'*2048)
     write_json(root / 'capture.json', dict(schema=schema('capture'), attempt_id=ATTEMPT, candidate_sha=CANDIDATE,
-        backend='ScreenCaptureKit', timestamp='2026-10-05T12:00:05Z', capture_sha256=digest(root / 'capture.png'),
+        backend=BACKEND, timestamp='2026-10-05T12:00:05Z', capture_sha256=digest(root / 'capture.png'),
         dimensions=dict(width=2048,height=720), windows=[dict(profile=p,pid=i,window_id=i,title='Miazcore — Diagnostic World — PAIR '+letter)
         for p,i,letter in [('pair-a',1,'A'),('pair-b',2,'B')]]))
     realm = dict(image_identity='b'*64, topology=['127.0.0.1:3724','127.0.0.1:8085'])
-    write_json(root / 'versions.json',dict(schema=schema('versions'),candidate_sha=CANDIDATE,host=dict(os='darwin'),
+    write_json(root / 'versions.json',dict(schema=schema('versions'),candidate_sha=CANDIDATE,host=dict(os=sys.platform),
         rust='rustc 1.97.1',realm=realm,fixtures=dict(pair_digest='c'*64)))
     write_json(root / 'attempt.json',dict(schema='miazcore.machine-attempt.v1',attempt_id=ATTEMPT,
         candidate_sha=CANDIDATE,started_utc='20261005T120000Z',machine_result='PASS'))
@@ -107,8 +108,18 @@ class Curation(unittest.TestCase):
             if not path.is_symlink(): path.chmod(0o700 if path.is_dir() else 0o600)
         shutil.rmtree(self.temp)
 
-    def cli(self,*args,env=None):
-        return subprocess.run([sys.executable,str(CLI),*map(str,args)],capture_output=True,text=True,env=env)
+    def cli(self,*args,cli=CLI):
+        return subprocess.run([sys.executable,str(cli),*map(str,args)],capture_output=True,text=True)
+
+    def hooked_cli(self,directory,code):
+        """Copy the finalizer next to a pixel check that also runs `code` on each image."""
+        directory.mkdir()
+        for name in (CLI.name,'role-reversed-replication-proof.py'): shutil.copy(CLI.with_name(name),directory / name)
+        check = 'validate-compositor-png.py'
+        (directory / check).write_text("import pathlib,subprocess,sys\nimage=pathlib.Path(sys.argv[1])\n"
+            f"result=subprocess.run([sys.executable,{str(CLI.with_name(check))!r},*sys.argv[1:]])\n"
+            +code+"sys.exit(result.returncode)\n")
+        return directory / CLI.name
 
     def attestation(self):
         result = self.cli('describe',self.source)
@@ -336,19 +347,11 @@ class Curation(unittest.TestCase):
 
     def test_copy_corruption_during_external_pixel_check_never_publishes(self):
         self.attestation()
-        shim = self.temp / 'bin';shim.mkdir()
-        helper = shim / 'sips'
-        helper.write_text('#!'+sys.executable+'\n'+
-            "import pathlib,subprocess,sys\n"
-            "image=pathlib.Path(sys.argv[4])\n"
-            "result=subprocess.run(['/usr/bin/sips',*sys.argv[1:]])\n"
+        cli = self.hooked_cli(self.temp / 'bin',
             "if image.parent.name.startswith('.curation-'):\n"
-            " p=image.parent/'versions.json';p.chmod(0o600);p.write_bytes(p.read_bytes()+b' ');p.chmod(0o400)\n"
-            "sys.exit(result.returncode)\n")
-        helper.chmod(0o700)
+            " p=image.parent/'versions.json';p.chmod(0o600);p.write_bytes(p.read_bytes()+b' ');p.chmod(0o400)\n")
         before = self.snapshot(self.source)
-        result = self.cli('curate',self.source,'--manual-attestation',self.manual,'--output-root',self.output,
-                          env={**os.environ,'PATH':str(shim)+os.pathsep+os.environ['PATH']})
+        result = self.cli('curate',self.source,'--manual-attestation',self.manual,'--output-root',self.output,cli=cli)
         self.assertNotEqual(result.returncode,0)
         self.assertEqual(before,self.snapshot(self.source))
         self.assertFalse((self.output / 'bundles' / ATTEMPT).exists())
@@ -361,8 +364,6 @@ class Curation(unittest.TestCase):
         for mode in ('empty-destination','published-corruption','concurrent-failure'):
             with self.subTest(mode=mode):
                 self.output = self.temp / mode
-                shim = self.temp / ('bin-'+mode);shim.mkdir()
-                helper = shim / 'sips'
                 code = ("if image.parent.name.startswith('.curation-'):\n"
                         f" (image.parent.parent/{ATTEMPT!r}).mkdir()\n" if mode=='empty-destination' else
                         "if image.parent.parent.name=='bundles' and not image.parent.name.startswith('.'):\n"
@@ -370,12 +371,8 @@ class Curation(unittest.TestCase):
                 if mode=='concurrent-failure':
                     command = [sys.executable,str(CLI),'curate',str(self.source),'--manual-attestation',str(self.manual),'--output-root',str(self.output)]
                     code = "if image.parent.name.startswith('.curation-'):\n"+f" subprocess.run({command!r},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
-                helper.write_text('#!'+sys.executable+'\n'+
-                    "import pathlib,subprocess,sys\nimage=pathlib.Path(sys.argv[4])\n"
-                    "result=subprocess.run(['/usr/bin/sips',*sys.argv[1:]])\n"+code+"sys.exit(result.returncode)\n")
-                helper.chmod(0o700)
-                result = self.cli('curate',self.source,'--manual-attestation',self.manual,'--output-root',self.output,
-                                  env={**os.environ,'PATH':str(shim)+os.pathsep+os.environ['PATH']})
+                cli = self.hooked_cli(self.temp / ('bin-'+mode),code)
+                result = self.cli('curate',self.source,'--manual-attestation',self.manual,'--output-root',self.output,cli=cli)
                 self.assertNotEqual(result.returncode,0)
                 self.assertEqual(before,self.snapshot(self.source))
                 target = self.output / 'bundles' / ATTEMPT

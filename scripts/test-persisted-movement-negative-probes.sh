@@ -6,7 +6,7 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/miazcore-movement-negatives.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp"/{.scratch/learning-client,infra/azerothcore,scripts,target/debug,bin}
-cp "$root/scripts/persisted-movement-negative-probes.sh" "$tmp/scripts/"
+cp "$root/scripts/persisted-movement-negative-probes.sh" "$root/scripts/host-platform.sh" "$tmp/scripts/"
 
 # Exercise the real orchestration without Docker, Metal, or a built client.
 cat >"$tmp/infra/azerothcore/realm" <<'EOF'
@@ -24,7 +24,7 @@ case "$1" in
     *) exit 64 ;;
 esac
 EOF
-cat >"$tmp/scripts/macos-compositor-proof.sh" <<'EOF'
+cat >"$tmp/scripts/compositor-proof.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 cat >"${1%.*}.json" <<'JSON'
@@ -48,7 +48,7 @@ for _ in {1..250}; do
 done
 exit 2
 EOF
-chmod +x "$tmp/infra/azerothcore/realm" "$tmp/scripts/macos-compositor-proof.sh" "$tmp/bin/cargo" "$tmp/target/debug/learning_client"
+chmod +x "$tmp/infra/azerothcore/realm" "$tmp/scripts/compositor-proof.sh" "$tmp/bin/cargo" "$tmp/target/debug/learning_client"
 
 MIAZCORE_REALM_LOCK_HELD=0 MIAZCORE_PROOF_OUTPUT_DIR="$tmp/proof output" PATH="$tmp/bin:$PATH" \
     bash "$tmp/scripts/persisted-movement-negative-probes.sh"

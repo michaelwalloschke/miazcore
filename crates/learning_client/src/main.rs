@@ -6,7 +6,15 @@ use std::{
     time::Duration,
 };
 
-use bevy::{prelude::*, time::TimeUpdateStrategy, window::WindowPlugin};
+use bevy::{
+    prelude::*,
+    render::{
+        RenderPlugin,
+        settings::{InstanceFlags, WgpuSettings},
+    },
+    time::TimeUpdateStrategy,
+    window::WindowPlugin,
+};
 use client_bevy::{
     LearningClientPlugin, RenderProofPlugin, SessionBridge, SharedHostProofConfig,
     SharedHostProofPlugin,
@@ -59,14 +67,18 @@ fn run() -> Result<(), StartupError> {
             }
         },
     );
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title,
-            resolution: (1280, 720).into(),
-            ..default()
-        }),
-        ..default()
-    }))
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title,
+                    resolution: (1280, 720).into(),
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(render_plugin()),
+    )
     .insert_resource(session)
     .add_plugins(LearningClientPlugin::windowed());
 
@@ -124,6 +136,19 @@ fn run() -> Result<(), StartupError> {
 
     app.run();
     Ok(())
+}
+
+/// Mesa's Apple Silicon driver does not report Vulkan conformance, so wgpu would
+/// hide the only GPU on that Linux host.
+fn render_plugin() -> RenderPlugin {
+    let mut settings = WgpuSettings::default();
+    if cfg!(target_os = "linux") {
+        settings.instance_flags |= InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+    }
+    RenderPlugin {
+        render_creation: settings.into(),
+        ..default()
+    }
 }
 
 fn configured_session(

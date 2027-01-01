@@ -50,11 +50,11 @@ retain_sidecar() {
 run_gate deterministic cargo test --locked -p client_protocol --tests
 run_gate session cargo test --locked -p client_session
 run_gate bevy scripts/check.sh
-MIAZCORE_PROOF_OUTPUT_DIR="$proof_output" run_gate metal scripts/render-smoke.sh
-retain_sidecar metal offline-diagnostic-world.png metal.png
-retain_sidecar metal offline-diagnostic-world.json metal.json
+MIAZCORE_PROOF_OUTPUT_DIR="$proof_output" run_gate render scripts/render-smoke.sh
+retain_sidecar render offline-diagnostic-world.png render.png
+retain_sidecar render offline-diagnostic-world.json render.json
 run_gate live-character scripts/live-character-selection.sh
-# ScreenCaptureKit captures these proofs only when the client remains a direct
+# The capture adapter sees these proofs only when the client remains a direct
 # child of the permission-bearing desktop process.
 MIAZCORE_PROOF_OUTPUT_DIR="$proof_output" run_gate live-proof scripts/persisted-movement-smoke.sh
 retain_sidecar live-proof persisted-movement-smoke.json persisted-movement.json

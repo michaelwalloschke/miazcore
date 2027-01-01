@@ -15,7 +15,7 @@ The route is clear when the engine boundary, protocol/session path, local realm 
 - Every session should consult `CONTEXT.md` and use `/grilling` plus `/domain-modeling` for human decisions.
 - The Reference Realm uses AzerothCore's Docker infrastructure from this repository, but AzerothCore source code is neither vendored nor forked here.
 - The client uses an existing open-source engine. The protocol/session core remains independent from the engine-facing presentation layer.
-- The World-entry Slice targets macOS for development and acceptance. Choices must preserve a credible Windows path before a later multiplayer milestone.
+- The World-entry Slice targets macOS and [Linux with Hyprland](issues/20-accept-on-linux-host.md) for development and acceptance. Choices must preserve a credible Windows path before a later multiplayer milestone.
 - The World-entry Slice uses only project-owned placeholder content and does not require data from an installed Blizzard client.
 - The local environment may pre-provision one test account and character; account creation, character management, and multi-realm selection are not initial client features.
 - Protocol research may use AzerothCore source, documentation, and compatible open-source client implementations with provenance and license constraints recorded. Original-client packet captures are not assumed available.

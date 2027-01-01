@@ -10,7 +10,7 @@ export COMPOSE_PROGRESS=plain
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 realm="$root/infra/azerothcore/realm"
-compose=(docker compose --project-directory "$root/infra/azerothcore" --file "$root/infra/azerothcore/compose.yaml" --project-name miazcore-reference-realm)
+compose=("$realm" compose)
 workspace="$(mktemp -d "${TMPDIR:-/tmp}/miazcore-remote-trace.XXXXXX")"
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$(git -C "$root" rev-parse --short=12 HEAD)"
 artifact_dir="$root/artifacts/remote-world-trace/$run_id"

@@ -13,7 +13,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 realm="$root/infra/azerothcore/realm"
 # Keep the one-off fixture provisioner and database queries inside the exact
 # project that `infra/azerothcore/realm` reset/start commands manage.
-compose=(docker compose --project-directory "$root/infra/azerothcore" --file "$root/infra/azerothcore/compose.yaml" --project-name miazcore-reference-realm)
+compose=("$realm" compose)
 workspace="$(mktemp -d "${TMPDIR:-/tmp}/miazcore-multi-session.XXXXXX")"
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$(git -C "$root" rev-parse --short=12 HEAD)"
 artifact_dir="$root/artifacts/multi-session-research/$run_id"

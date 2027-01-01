@@ -9,6 +9,8 @@ authserver_image=acore/ac-wotlk-authserver:17.0.0-dev@sha256:d5b017e40d256c7ce7b
 db_import_image=acore/ac-wotlk-db-import:17.0.0-dev@sha256:a44c9e1f6cf491ef6ff728a1e433fa0acf09e339d6436a3f0dc7fe2bc74b7dbd
 client_data_image=acore/ac-wotlk-client-data:17.0.0-dev@sha256:bc9dc009addafcb57f5a25787e85e7bf8c77571f813fe97e1f555ebe63d71dcc
 azerothcore_platform=linux/amd64
+# Base image of the native build for hosts that cannot run azerothcore_platform.
+native_base_image=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 client_data_release=v20.0
 client_data_asset=Data.zip

@@ -17,7 +17,7 @@ Miazcore explores game-engine architecture and network protocol implementation t
 5. move the character; and
 6. prove that the realm saved the submitted position.
 
-The target is called the **World-entry Slice**. It is not an attempt to recreate the World of Warcraft client. The first acceptance platform is macOS on Apple Silicon; the architecture preserves a Windows path for later work.
+The target is called the **World-entry Slice**. It is not an attempt to recreate the World of Warcraft client. The acceptance hosts are macOS and Linux with Hyprland, both on Apple Silicon; the architecture preserves a Windows path for later work.
 
 No Blizzard client installation, data files, terrain, models, audio, or interface assets are required. The client will use project-owned primitives and diagnostic UI.
 
@@ -29,7 +29,7 @@ No Blizzard client installation, data files, terrain, models, audio, or interfac
 | Protocol contract | Character-selection path implemented | Independent build-12340 login/world fixtures, SRP6, both authentication exchanges, realm and character decoding, and independently stateful encrypted header streams are production-tested |
 | Client architecture | Live Diagnostic World worker implemented | A four-package workspace enforces engine-free protocol/session layers; dedicated headless and live-diagnostic targets use private transport, clock, and entropy ports beneath the bounded semantic boundary |
 | Diagnostic experience | Live entry and bounded movement implemented | The Diagnostic World renders project-owned geometry, separates Rendered, Submitted, and Realm-observed Pose, and presents one Realm-replicated Avatar in the Fixture Pair scenario |
-| Engine/platform path | Implemented foundation | The production shell renders on Apple Silicon Metal, runs headless adapter tests, and compile-checks the Windows MSVC target |
+| Engine/platform path | Implemented foundation | The production shell renders on Apple Silicon through Metal (macOS) or Vulkan (Linux), runs headless adapter tests, and compile-checks the Windows MSVC target |
 | Verification | Historical macOS acceptance | [World-entry Acceptance](.scratch/learning-client/issues/19-harden-world-entry-acceptance.md) and [Shared-Host replication evidence](docs/shared-host-replication-evidence.md) record different exact candidates and scope |
 
 The headless verification targets stop at defined entry stages. The default Bevy client retains the live World session and enables bounded movement at `MovementReady`. Movement Proof compares the final stopped Submitted Pose with the Realm-observed Pose after a saving logout and fresh login.
@@ -97,7 +97,7 @@ cargo run --locked -p learning_client -- --visual-diagnostics
 ```
 
 This mode opens no sockets and reads no credentials. Use it for the
-`correction_and_visible_failure_presentation` check of the manual macOS gate.
+`correction_and_visible_failure_presentation` check of the manual gate.
 The button performs one step at a time:
 
 1. Start: `WASD` moves the placeholder.
@@ -117,7 +117,7 @@ Run the complete routine code/platform gate:
 scripts/check.sh
 ```
 
-Produce and validate a bounded Metal screenshot plus semantic sidecar:
+Produce and validate a bounded screenshot plus semantic sidecar:
 
 ```sh
 scripts/render-smoke.sh
@@ -141,7 +141,7 @@ coincide at entry. Submitted Pose becomes available only after the client
 writes a movement frame. Camera orbit, zoom, focus, and window controls
 remain available throughout entry.
 
-Run the reset-scoped Metal proof for this live path:
+Run the reset-scoped render proof for this live path:
 
 ```sh
 scripts/live-diagnostic-world.sh
@@ -199,15 +199,26 @@ readiness; it does not exercise movement or Movement Proof.
 
 ### Reference Realm prerequisites
 
-On Apple Silicon, the proven host setup is:
+Both hosts need:
 
-- Docker Desktop using the **Apple Virtualization Framework** with **Rosetta** enabled;
 - Docker Compose;
 - Bash, OpenSSL, and Python 3.11 or newer for the verification scripts;
 - about 20 GB of free disk; and
 - outbound access to Docker Hub and GitHub Releases.
 
-The pinned AzerothCore containers target `linux/amd64`. The QEMU-only Docker Desktop path crashed the pinned worldserver during the feasibility proof; Rosetta is part of the known-good setup.
+The pinned AzerothCore containers target `linux/amd64`, so each host needs one more thing to run them.
+
+**macOS:** use Docker Desktop with the **Apple Virtualization Framework** and **Rosetta** enabled. The QEMU-only path crashed the pinned worldserver during the feasibility proof.
+
+**Linux on Apple Silicon:** the 16K-page kernel cannot run those images, even through QEMU or FEX. Build the same locked AzerothCore source natively once:
+
+```sh
+infra/azerothcore/realm build-native
+```
+
+The build takes 10 to 20 minutes. It uses four compile jobs; set `MIAZCORE_NATIVE_BUILD_JOBS` to change that. `realm` then uses the resulting image, and asks for a new build when the recipe changes.
+
+The rendered gates on Linux also need a Hyprland session, `hyprctl`, and `grim`, which Omarchy includes. During a capture the client window floats at 1280x720. Keep both Pair windows on monitors with the same scale. See [the Linux host decision](.scratch/learning-client/issues/20-accept-on-linux-host.md).
 
 The first bootstrap downloads an approximately 1.2 GB compressed server-data archive and several container images. The extracted data and databases remain in Docker volumes on the local host.
 
@@ -266,6 +277,7 @@ The generated account password is stored locally in `infra/azerothcore/secrets/f
 | Command | Effect |
 | --- | --- |
 | `init-secrets` | Creates or retains eight ignored secret files with mode `0600` |
+| `build-native` | Builds the locked AzerothCore source for `linux/arm64` and pins the image; required once on Apple Silicon Linux |
 | `up` | Validates configuration, pulls locked images, initializes data and databases, provisions the fixture, starts the servers, and runs health checks |
 | `health` | Checks Compose state, both host sockets, realm metadata, account state, and the exact fixture character |
 | `smoke` | Performs a real SRP6 login, realm discovery, world authentication, and exact single-character enumeration |
@@ -393,9 +405,9 @@ The detailed contracts live in the [learning-client decision index](.scratch/lea
 A release candidate for the World-entry Slice must pass four independent gates on the same clean candidate:
 
 1. **Deterministic core:** codec, crypto, framing, session-transition, queue-pressure, malformed-input, redaction, and movement-state tests.
-2. **Bevy/platform:** engine-free Bevy tests, locked macOS build, rendered Metal smoke evidence, and the documented Windows target compile check.
+2. **Bevy/platform:** engine-free Bevy tests, locked native build, rendered smoke evidence, and the documented Windows target compile check.
 3. **Live Reference Realm:** clean isolated bootstrap followed by authenticated world entry and the persisted-position Movement Proof.
-4. **Manual macOS acceptance:** enter the Diagnostic World, verify the intended camera and controls, move smoothly, inspect Rendered/Submitted/Realm-observed diagnostics, and complete a clean disconnect.
+4. **Manual acceptance:** on the same macOS or Linux host, enter the Diagnostic World, verify the intended camera and controls, move smoothly, inspect Rendered/Submitted/Realm-observed diagnostics, and complete a clean disconnect.
 
 Evidence is retained as one hashed, redacted bundle. Hidden retries are not allowed: attempts and failures remain visible so a later pass cannot erase the diagnostic history.
 
@@ -457,7 +469,7 @@ It intentionally excludes:
 - vendoring or maintaining an AzerothCore fork; and
 - public distribution or release-readiness work.
 
-The separate Shared-Host Realm Replication milestone is macOS-only and loopback-only. Windows runtime, LAN, and broader multiplayer still require their own acceptance gates.
+The separate Shared-Host Realm Replication milestone is loopback-only. Its tooling runs on macOS and Linux. Windows runtime, LAN, and broader multiplayer still require their own acceptance gates.
 
 ## Further reading
 

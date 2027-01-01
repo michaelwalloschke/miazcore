@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create and validate a curated, redacted World-entry Acceptance bundle."""
 import hashlib
+import importlib.util
 import json
 import math
 import pathlib
@@ -10,21 +11,23 @@ import shutil
 import subprocess
 import sys
 
+# Acceptance Hosts by the system name that Python reports.
+HOSTS = {"Darwin": "macOS", "Linux": "Linux"}
 SENSITIVE = re.compile(
     r"password|credential|session[_ -]?(?:key|material|token)|secret|cipher|raw packet|auth(?:entication)?[_ -]?proof",
     re.I,
 )
 RAW_BLOB = re.compile(r"(?:[0-9a-f]{64,}|[A-Za-z0-9+/]{64,}={0,2})", re.I)
 MACHINE_GATES = (
-    "deterministic", "session", "bevy", "metal", "live-character", "live-proof", "live-negatives",
+    "deterministic", "session", "bevy", "render", "live-character", "live-proof", "live-negatives",
 )
 GATES = (*MACHINE_GATES, "manual")
 REQUIRED = {
-    "commands.json", "execution.json", "gate-results.json", "manual-attestation.json", "metal.json", "metal.png",
+    "commands.json", "execution.json", "gate-results.json", "manual-attestation.json", "render.json", "render.png",
     "negative-reconnect.json", "negative-short.json", "persisted-movement.json", "versions.json",
 } | {f"{gate}.result" for gate in MACHINE_GATES}
 EVIDENCE_BY_GATE = {
-    "metal": ("metal.png", "metal.json"),
+    "render": ("render.png", "render.json"),
     "live-proof": ("persisted-movement.json",),
     "live-negatives": ("negative-short.json", "negative-reconnect.json"),
 }
@@ -34,7 +37,7 @@ DEFERRALS = [
     "Windows native build, test, render, and runtime acceptance",
 ]
 MANUAL_CHECKS = {
-    "metal_and_diagnostic_world_visible",
+    "renderer_and_diagnostic_world_visible",
     "phase_progression_and_pre_ready_input_gating",
     "orbit_zoom_focus_and_camera_relative_wasd",
     "smooth_heading_aligned_movement_without_height_drift",
@@ -74,7 +77,7 @@ def assert_redacted(value, path: pathlib.Path, *, hash_values: bool = False) -> 
         for key, nested in value.items():
             if SENSITIVE.search(str(key)):
                 raise SystemExit(f"sensitive field name in {path.name}")
-            assert_redacted(nested, path, hash_values=hash_values or key in {"gate_result_hashes", "gate_evidence_hashes"})
+            assert_redacted(nested, path, hash_values=hash_values or key in {"gate_result_hashes", "gate_evidence_hashes", "realm_image_identity"})
     elif isinstance(value, list):
         for nested in value:
             assert_redacted(nested, path, hash_values=hash_values)
@@ -123,15 +126,15 @@ def validate_pose(value, path: pathlib.Path, label: str, *, offline: bool = Fals
 
 
 def validate_sidecars(artifacts: pathlib.Path) -> None:
-    metal_path = artifacts / "metal.json"
-    metal = read_json(metal_path)
-    require_keys(metal, {"schema", "phase", "network", "realm_id", "client_build", "character", "rendered_pose", "submitted_pose", "realm_observed_pose"}, metal_path, "metal evidence")
-    if metal["schema"] != "miazcore.render-proof.v1" or metal["phase"] != "Offline" or metal["network"] != "disabled" or metal["submitted_pose"] is not None or metal["realm_observed_pose"] is not None:
-        raise SystemExit("metal semantic evidence is incomplete")
-    require_integer(metal["realm_id"], metal_path, "realm_id")
-    require_integer(metal["client_build"], metal_path, "client_build")
-    require_string(metal["character"], metal_path, "character")
-    validate_pose(metal["rendered_pose"], metal_path, "rendered_pose", offline=True)
+    render_path = artifacts / "render.json"
+    render = read_json(render_path)
+    require_keys(render, {"schema", "phase", "network", "realm_id", "client_build", "character", "rendered_pose", "submitted_pose", "realm_observed_pose"}, render_path, "render evidence")
+    if render["schema"] != "miazcore.render-proof.v1" or render["phase"] != "Offline" or render["network"] != "disabled" or render["submitted_pose"] is not None or render["realm_observed_pose"] is not None:
+        raise SystemExit("render semantic evidence is incomplete")
+    require_integer(render["realm_id"], render_path, "realm_id")
+    require_integer(render["client_build"], render_path, "client_build")
+    require_string(render["character"], render_path, "character")
+    validate_pose(render["rendered_pose"], render_path, "rendered_pose", offline=True)
 
     persisted_path = artifacts / "persisted-movement.json"
     persisted = read_json(persisted_path)
@@ -213,9 +216,8 @@ def validate_bundle_content(artifacts: pathlib.Path, candidate: str) -> None:
         manual_path,
         "manual attestation",
     )
-    if manual["schema"] != "miazcore.world-entry-manual-attestation.v1" or manual["candidate_sha"] != candidate or manual["result"] != "PASS":
+    if manual["schema"] != "miazcore.world-entry-manual-attestation.v2" or manual["candidate_sha"] != candidate or manual["result"] != "PASS":
         raise SystemExit("manual attestation must PASS for the exact candidate SHA")
-    require_string(manual["host"], manual_path, "host")
     require_string(manual["notes"], manual_path, "notes")
     if set(manual.get("checks", {})) != MANUAL_CHECKS or set(manual["checks"].values()) != {"PASS"}:
         raise SystemExit("manual attestation must explicitly PASS every required check")
@@ -237,10 +239,14 @@ def validate_bundle_content(artifacts: pathlib.Path, candidate: str) -> None:
     versions_path = artifacts / "versions.json"
     versions = read_json(versions_path)
     allow_keys(versions, {"schema", "versions"}, versions_path, "versions")
-    if versions.get("schema") != "miazcore.acceptance-versions.v1" or set(versions.get("versions", {})) != {"git", "rustc", "cargo", "python", "platform"}:
+    if versions.get("schema") != "miazcore.acceptance-versions.v1" or set(versions.get("versions", {})) != {"git", "rustc", "cargo", "python", "platform", "host", "realm_image_identity"}:
         raise SystemExit("curated versions must record every required tool")
     if not all(isinstance(value, str) and value for value in versions["versions"].values()):
         raise SystemExit("curated versions must be non-empty strings")
+    if versions["versions"]["host"] not in HOSTS.values() or manual["host"] != versions["versions"]["host"]:
+        raise SystemExit("manual attestation must name the Acceptance Host of the machine gates: macOS or Linux")
+    if not re.fullmatch(r"[0-9a-f]{64}", versions["versions"]["realm_image_identity"]):
+        raise SystemExit("curated versions must identify the exact Realm images")
 
     execution_path = artifacts / "execution.json"
     execution = read_json(execution_path)
@@ -276,13 +282,22 @@ def command_version(command: list[str]) -> str:
         raise SystemExit(f"could not record tool version {' '.join(command)}: {error}") from error
 
 
+def realm_image_identity() -> str:
+    """Reuse the identity that replication evidence records."""
+    spec = importlib.util.spec_from_file_location("role_proof", pathlib.Path(__file__).with_name("role-reversed-replication-proof.py"))
+    proof = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = proof
+    spec.loader.exec_module(proof)
+    return proof.realm_image_identity()
+
+
 def curate(root: pathlib.Path, candidate: str, manual_attestation: pathlib.Path, attempt: pathlib.Path) -> None:
     artifacts = root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=False)
     sources = {
         "manual-attestation.json": manual_attestation,
-        "metal.png": attempt / "sidecars" / "metal.png",
-        "metal.json": attempt / "sidecars" / "metal.json",
+        "render.png": attempt / "sidecars" / "render.png",
+        "render.json": attempt / "sidecars" / "render.json",
         "persisted-movement.json": attempt / "sidecars" / "persisted-movement.json",
         "negative-short.json": attempt / "sidecars" / "negative-short.json",
         "negative-reconnect.json": attempt / "sidecars" / "negative-reconnect.json",
@@ -299,7 +314,7 @@ def curate(root: pathlib.Path, candidate: str, manual_attestation: pathlib.Path,
         "deterministic": ["cargo", "test", "--locked", "-p", "client_protocol", "--tests"],
         "session": ["cargo", "test", "--locked", "-p", "client_session"],
         "bevy": ["scripts/check.sh"],
-        "metal": ["scripts/render-smoke.sh"],
+        "render": ["scripts/render-smoke.sh"],
         "live-character": ["scripts/live-character-selection.sh"],
         "live-proof": ["scripts/persisted-movement-smoke.sh"],
         "live-negatives": ["scripts/persisted-movement-negative-probes.sh"],
@@ -313,6 +328,8 @@ def curate(root: pathlib.Path, candidate: str, manual_attestation: pathlib.Path,
         "cargo": command_version(["cargo", "-V"]),
         "python": platform.python_version(),
         "platform": platform.platform(),
+        "host": HOSTS.get(platform.system(), platform.system()),
+        "realm_image_identity": realm_image_identity(),
     }
     (artifacts / "versions.json").write_text(json.dumps({"schema": "miazcore.acceptance-versions.v1", "versions": versions}, indent=2) + "\n")
     create(root, candidate)
@@ -322,7 +339,7 @@ def create(root: pathlib.Path, candidate: str) -> None:
     paths = artifact_files(root)
     validate_bundle_content(root / "artifacts", candidate)
     manifest = {
-        "schema": "miazcore.world-entry-acceptance.v2",
+        "schema": "miazcore.world-entry-acceptance.v3",
         "candidate_sha": candidate,
         "results": read_json(root / "artifacts/gate-results.json")["results"],
         "artifacts": {path.name: sha256(path) for path in paths},
@@ -340,7 +357,7 @@ def create(root: pathlib.Path, candidate: str) -> None:
 
 def validate(root: pathlib.Path) -> None:
     manifest = read_json(root / "manifest.json")
-    if manifest.get("schema") != "miazcore.world-entry-acceptance.v2":
+    if manifest.get("schema") != "miazcore.world-entry-acceptance.v3":
         raise SystemExit("unsupported evidence schema")
     if not re.fullmatch(r"[0-9a-f]{40}", manifest.get("candidate_sha", "")):
         raise SystemExit("candidate SHA is missing or malformed")
@@ -358,9 +375,9 @@ def validate(root: pathlib.Path) -> None:
         if path.suffix == ".json":
             assert_redacted(read_json(path), path)
     validate_bundle_content(root / "artifacts", manifest["candidate_sha"])
-    png = root / "artifacts/metal.png"
+    png = root / "artifacts/render.png"
     if not png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
-        raise SystemExit("metal evidence is not a PNG")
+        raise SystemExit("render evidence is not a PNG")
     print(f"validated World-entry Acceptance bundle for {manifest['candidate_sha']}")
 
 

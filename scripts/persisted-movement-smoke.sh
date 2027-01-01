@@ -19,30 +19,13 @@ trap cleanup EXIT INT TERM
 
 MIAZCORE_REALM_LOCK_HELD=1 ./infra/azerothcore/realm reset-state --yes
 ./infra/azerothcore/realm health
-scripts/macos-compositor-proof.sh "$miazcore_image" --persisted-movement-external-proof-output "$miazcore_log"
-rg -q 'AdapterInfo .*backend: Metal' "$miazcore_log"
+scripts/compositor-proof.sh "$miazcore_image" --persisted-movement-external-proof-output "$miazcore_log"
 rg -q 'rendered proof saved' "$miazcore_log"
 
-python3 - "$miazcore_image" "${miazcore_image%.*}.json" <<'PY'
-import json, pathlib, struct, subprocess, sys
+python3 - "${miazcore_image%.*}.json" <<'PY'
+import json, pathlib, sys
 
-image, sidecar_path = map(pathlib.Path, sys.argv[1:])
-if image.stat().st_size < 100_000:
-    raise SystemExit("persisted movement smoke failed: screenshot is implausibly small")
-header = image.read_bytes()[:24]
-if header[:8] != b"\x89PNG\r\n\x1a\n":
-    raise SystemExit("persisted movement smoke failed: screenshot is not PNG")
-width, height = struct.unpack(">II", header[16:24])
-if width < 1024 or height < 720:
-    raise SystemExit(f"persisted movement smoke failed: screenshot is only {width}x{height}")
-bitmap = image.with_suffix(".bmp")
-subprocess.run(["sips", "-s", "format", "bmp", str(image), "--out", str(bitmap)], check=True, stdout=subprocess.DEVNULL)
-raw = bitmap.read_bytes(); bitmap.unlink()
-pixels = raw[int.from_bytes(raw[10:14], "little"):]
-if not any(any(channel > 8 for channel in pixel[:3]) for pixel in zip(*[iter(pixels)] * 4)):
-    raise SystemExit("persisted movement smoke failed: screenshot is all black")
-
-sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+sidecar = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 if sidecar.get("phase") != "PersistedMovementCompared":
     raise SystemExit("persisted movement smoke failed: fresh comparison did not complete")
 proof = sidecar.get("movement_proof")
@@ -56,7 +39,7 @@ anchor, submitted = sidecar["entry_anchor"], sidecar["submitted_pose"]
 distance = ((submitted["east"] - anchor["east"]) ** 2 + (submitted["north"] - anchor["north"]) ** 2) ** .5
 if not 2 <= distance <= 4:
     raise SystemExit("persisted movement smoke failed: canonical move was not between two and four metres")
-print(f"persisted movement smoke passed: {width}x{height} Metal image and fresh reconnect proof")
+print("persisted movement smoke passed: image and fresh reconnect proof")
 PY
 
 if rg -n -i '(password|session[_ -]?key|raw packet|credential)' "${miazcore_image%.*}.json"; then

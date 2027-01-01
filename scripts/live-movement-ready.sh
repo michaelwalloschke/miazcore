@@ -17,4 +17,5 @@ cd "$miazcore_root"
 MIAZCORE_REALM_LOCK_HELD=1 ./infra/azerothcore/realm reset-state --yes
 ./infra/azerothcore/realm health
 cargo run --locked -p client_session --example reach_movement_ready
+./infra/azerothcore/realm wait-character-offline
 ./infra/azerothcore/realm health

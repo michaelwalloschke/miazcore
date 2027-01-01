@@ -1760,7 +1760,7 @@ fn wait_for_offline_settlement(clock: &mut impl MonotonicClock) {
     clock.sleep(Duration::from_millis(250));
 }
 
-/// The macOS reconnect-fault probe has to stop the local Worldserver between
+/// The reconnect-fault probe has to stop the local Worldserver between
 /// two real sessions. A stage marker alone races loopback connection setup, so
 /// only the explicitly configured external-proof adapter waits for its
 /// companion acknowledgement. Production and ordinary proof paths never have

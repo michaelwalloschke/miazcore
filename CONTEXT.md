@@ -13,8 +13,12 @@ The first end-to-end learning outcome against a real, locally controlled Azeroth
 _Avoid_: multiplayer slice, full client
 
 **World-entry Acceptance**:
-The aggregate decision that the World-entry Slice has passed its deterministic core, Bevy/platform, live Reference Realm, and manual macOS gates. No individual gate or evidence artifact substitutes for the other three.
+The aggregate decision that the World-entry Slice has passed its deterministic core, Bevy/platform, live Reference Realm, and manual gates on one Acceptance Host. No individual gate or evidence artifact substitutes for the other three.
 _Avoid_: end-to-end test, smoke test, demo success
+
+**Acceptance Host**:
+The machine and operating system on which every gate of one acceptance runs: macOS, or Linux with Hyprland. Evidence names its host, and a pass on one host is not a pass on the other.
+_Avoid_: platform support, CI runner
 
 **Acceptance Evidence Bundle**:
 The curated, redacted record tying World-entry Acceptance to one exact clean Git commit and its four verification gates. It contains reproducible summaries and selected artifacts, not raw authenticated traffic or unrestricted runtime logs.
@@ -25,7 +29,7 @@ The locally controlled AzerothCore instance that acts as the Learning Client's c
 _Avoid_: embedded server, server fork
 
 **Shared-Host Multi-client Simulation**:
-A private learning setup in which two macOS Learning Client processes on one host connect independently to the same local Reference Realm. It is a prerequisite environment for later multiplayer work, not Windows acceptance or public LAN exposure.
+A private learning setup in which two Learning Client processes on one host connect independently to the same local Reference Realm. It is a prerequisite environment for later multiplayer work, not Windows acceptance or public LAN exposure.
 _Avoid_: Windows support, internet multiplayer, public server
 
 **Fixture Pair**:
@@ -121,7 +125,7 @@ A Shared-Host Multi-client Simulation acceptance scenario in which each Fixture 
 _Avoid_: local echo, concurrent-input proof, collision test
 
 **Dual-Window Replication Evidence**:
-The macOS-only acceptance record for the Shared-Host Multi-client Simulation: per-client semantic sidecars plus a controlled capture of both independently running Diagnostic World windows. It is neither a full-screen capture nor a manual substitute for the automated gate.
+The acceptance record for the Shared-Host Multi-client Simulation: per-client semantic sidecars plus a controlled capture of both independently running Diagnostic World windows. It is neither a full-screen capture nor a manual substitute for the automated gate.
 _Avoid_: desktop capture, screenshot-only proof, single-process simulation
 
 **Dual-Client Orchestrator**:

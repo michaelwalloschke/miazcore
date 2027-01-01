@@ -14,6 +14,16 @@ fi
     echo "canonical Reference Realm does not accept project or endpoint overrides" >&2
     exit 64
 }
+# A 16K-page Linux kernel cannot run the locked linux/amd64 images, so such a
+# host builds the same locked source once. This file pins the exact result.
+native_lock="$base_dir/native-image.lock"
+native_host=false
+[[ "$(uname -s)/$(uname -m)" != Linux/aarch64 ]] || native_host=true
+if [[ "$native_host" == true && -f "$native_lock" ]]; then
+    MIAZCORE_NATIVE_IMAGE="$(sed -n 's/^image=//p' "$native_lock")"
+    export MIAZCORE_NATIVE_IMAGE
+    compose+=(--file "$base_dir/compose.native.yaml")
+fi
 project="miazcore-reference-realm"
 compose+=(--project-name "$project")
 lock_dir="$(cd -- "$base_dir/../.." && pwd)/.scratch/learning-client/.realm-test.lock"
@@ -30,13 +40,14 @@ acquire_reset_lock() {
 }
 
 release_reset_lock() {
-    [[ "$lock_owned" == true ]] || return
+    # This runs as an EXIT trap, so a bare `return` would fail a completed reset.
+    [[ "$lock_owned" == true ]] || return 0
     rm -f "$lock_dir/owner"
     rmdir "$lock_dir"
 }
 
 usage() {
-    echo "usage: $0 {init-secrets|preflight|up|down|health|wait-character-offline|wait-fixture-offline|smoke|reset-state|reset-all|stop-worldserver|start-worldserver} [--yes]" >&2
+    echo "usage: $0 {init-secrets|build-native|preflight|up|down|health|wait-character-offline|wait-fixture-offline|smoke|reset-state|reset-all|stop-worldserver|start-worldserver} [--yes]" >&2
     exit 64
 }
 
@@ -124,14 +135,61 @@ reset() {
     fi
 }
 
+locked_value() {
+    sed -n "s/^$1=//p" "$base_dir/artifacts.lock"
+}
+
+native_recipe() {
+    cat "$base_dir/artifacts.lock" "$base_dir/native.Dockerfile" | sha256sum | cut -d ' ' -f 1
+}
+
+build_native() {
+    local source_sha tag image recipe
+    [[ "$native_host" == true ]] || {
+        echo "this host runs the locked linux/amd64 images; build-native is only for Linux on aarch64" >&2
+        exit 64
+    }
+    # Hash the recipe first: an edit during the long build must not look built.
+    recipe="$(native_recipe)"
+    source_sha="$(locked_value source_sha)"
+    tag="miazcore-reference-realm-native:${source_sha:0:12}"
+    docker build --progress plain --platform linux/arm64 \
+        --build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1 \
+        --build-arg "UBUNTU_IMAGE=$(locked_value native_base_image)" \
+        --build-arg "BUILD_JOBS=${MIAZCORE_NATIVE_BUILD_JOBS:-4}" \
+        --tag "$tag" --file - \
+        "https://github.com/azerothcore/azerothcore-wotlk.git#$source_sha" <"$base_dir/native.Dockerfile"
+    image="$(docker image inspect --format '{{.Id}}' "$tag")"
+    printf 'image=%s\nrecipe=%s\n' "$image" "$recipe" >"$native_lock"
+    echo "native Reference Realm image: $image"
+}
+
+require_runnable_images() {
+    [[ "$native_host" == true ]] || return 0
+    if [[ -f "$native_lock" ]]; then
+        [[ "$(sed -n 's/^recipe=//p' "$native_lock")" == "$(native_recipe)" ]] &&
+            docker image inspect "$MIAZCORE_NATIVE_IMAGE" >/dev/null 2>&1 || {
+            echo "native Reference Realm image is missing or outdated; run '$0 build-native'" >&2
+            exit 69
+        }
+    else
+        echo "this host cannot run the locked linux/amd64 images; run '$0 build-native' once" >&2
+        exit 69
+    fi
+}
+
 preflight() {
     require_secrets
     validate_pair_pdumps
+    require_runnable_images
 }
 
 case "${1:-}" in
     init-secrets) init_secrets ;;
+    build-native) build_native ;;
     preflight) preflight ;;
+    # Research probes reach the exact project and images through this command.
+    compose) shift; "${compose[@]}" "$@" ;;
     up)
         preflight
         "${compose[@]}" config --quiet
@@ -152,8 +210,11 @@ case "${1:-}" in
         # One-shot import/provision work may recreate or restart MySQL while an
         # existing server container remains up. Always finish with fresh server
         # processes so their pools and realm cache target the current database.
-        "${compose[@]}" up --detach --force-recreate --no-deps authserver worldserver
-        "${compose[@]}" up --detach --wait --wait-timeout 180 --no-deps authserver worldserver
+        # A loading worldserver hides the realm row, and authserver exits when it
+        # finds no realm. Finish loading the world before starting authserver.
+        for server in worldserver authserver; do
+            "${compose[@]}" up --detach --force-recreate --wait --wait-timeout 180 --no-deps "$server"
+        done
         "$0" health
         ;;
     down) "${compose[@]}" down --remove-orphans ;;

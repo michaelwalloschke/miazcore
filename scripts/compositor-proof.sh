@@ -8,12 +8,16 @@ log="$3"
 ready="${output%.*}.ready"
 captured="${output%.*}.captured"
 
-command -v swift >/dev/null || { echo "macOS compositor proof requires Swift/ScreenCaptureKit" >&2; exit 64; }
+# shellcheck source=scripts/host-platform.sh
+source "$root/scripts/host-platform.sh"
+for tool in "${miazcore_capture_tools[@]}"; do
+    command -v "$tool" >/dev/null || { echo "compositor proof requires $tool" >&2; exit 64; }
+done
 
 capture_candidate="${output%.*}.capture.png"
 rm -f "$output" "$ready" "$captured" "$capture_candidate"
 cargo build --locked -p learning_client >"$log" 2>&1
-WGPU_BACKEND=metal RUST_LOG=info target/debug/learning_client "$proof_flag" "$output" >>"$log" 2>&1 &
+RUST_LOG=info target/debug/learning_client "$proof_flag" "$output" >>"$log" 2>&1 &
 client_pid=$!
 cleanup() { kill "$client_pid" 2>/dev/null || true; wait "$client_pid" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
@@ -28,11 +32,11 @@ done
 [[ -f "$ready" ]] || { echo "timed out waiting for external compositor proof readiness" >&2; exit 1; }
 
 # The client continues rendering until this adapter acknowledges a plausible
-# candidate. ScreenCaptureKit captures the exact identified window surface,
+# candidate. The adapter captures the exact identified window surface,
 # instead of asking the legacy compositor for an opportunistic frame.
 sleep 3
-swift "$root/scripts/macos-window-capture.swift" "$client_pid" 'Miazcore — Diagnostic World' "$capture_candidate" || {
-  echo "macOS Screen Recording permission and an exact Diagnostic World window are required" >&2
+"${miazcore_capture_window[@]}" "$client_pid" 'Miazcore — Diagnostic World' "$capture_candidate" || {
+    echo "an exact Diagnostic World window and permission to capture it are required" >&2
   exit 1
 }
 python3 "$root/scripts/validate-compositor-png.py" "$capture_candidate"
@@ -49,3 +53,11 @@ if kill -0 "$client_pid" 2>/dev/null; then
 fi
 wait "$client_pid"
 trap - EXIT INT TERM
+rg -q "AdapterInfo .*backend: $miazcore_adapter_backend" "$log" || {
+    echo "Learning Client did not render through $miazcore_adapter_backend" >&2
+    exit 1
+}
+if rg -q 'AdapterInfo .*device_type: Cpu' "$log"; then
+    echo "Learning Client rendered in software, not on the GPU" >&2
+    exit 1
+fi

@@ -1,10 +1,10 @@
 {
-  "schema": "miazcore.world-entry-manual-attestation.v1",
+  "schema": "miazcore.world-entry-manual-attestation.v2",
   "candidate_sha": "REPLACE_WITH_CLEAN_CANDIDATE_SHA",
   "result": "PASS",
-  "host": "Apple Silicon macOS",
+  "host": "REPLACE_WITH_MACOS_OR_LINUX",
   "checks": {
-    "metal_and_diagnostic_world_visible": "PASS",
+    "renderer_and_diagnostic_world_visible": "PASS",
     "phase_progression_and_pre_ready_input_gating": "PASS",
     "orbit_zoom_focus_and_camera_relative_wasd": "PASS",
     "smooth_heading_aligned_movement_without_height_drift": "PASS",

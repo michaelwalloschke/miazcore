@@ -2,7 +2,7 @@
 
 This original, repository-owned Compose stack runs the external AzerothCore build locked in `artifacts.lock`. It does not vendor AzerothCore source, runtime configuration, databases, server data, or credentials.
 
-Prerequisites on Apple Silicon are Docker Desktop using Apple Virtualization Framework with Rosetta enabled, Docker Compose, about 20 GB of free disk, and outbound access to Docker Hub and GitHub Releases.
+Prerequisites are Docker Compose, about 20 GB of free disk, and outbound access to Docker Hub and GitHub. On macOS, use Docker Desktop with the Apple Virtualization Framework and Rosetta enabled. On Apple Silicon Linux, run `realm build-native` once before `realm up`; it builds the locked `source_sha` from `native.Dockerfile`.
 
 ```sh
 infra/azerothcore/realm init-secrets

@@ -16,7 +16,7 @@ use crate::{
     world::DiagnosticPresentation,
 };
 
-// Leave enough presented frames for Metal pipeline creation on a cold shader cache.
+// Leave enough presented frames for render pipeline creation on a cold shader cache.
 const CAPTURE_FRAME: u32 = 180;
 const TIMEOUT_FRAME: u32 = 900;
 const PRESENTATION_SETTLE_DELAY: Duration = Duration::from_secs(3);
@@ -60,7 +60,7 @@ impl RenderProofPlugin {
         }
     }
 
-    /// Produce a bounded Metal proof after the real session reaches
+    /// Produce a bounded render proof after the real session reaches
     /// `MovementReady` through the same complete command as the visible action.
     #[must_use]
     pub fn live_entry(output: impl Into<PathBuf>) -> Self {
@@ -463,9 +463,9 @@ fn capture_render_proof(
             CaptureBackend::External if proof.captured.exists() => {
                 proof.requested = true;
             }
-            // The macOS adapter captures a private candidate and only creates
+            // The capture adapter keeps a private candidate and only creates
             // `captured` after a plausible image has been atomically published
-            // to `output`. Keep presenting Metal content until then.
+            // to `output`. Keep presenting content until then.
             CaptureBackend::External => {}
         }
     }

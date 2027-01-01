@@ -53,7 +53,7 @@ short_image="$output_dir/persisted-movement-short-negative.png"
 short_log="$output_dir/persisted-movement-short-negative.log"
 reset_realm
 wait_for_realm_health
-scripts/macos-compositor-proof.sh "$short_image" \
+scripts/compositor-proof.sh "$short_image" \
     --persisted-movement-short-negative-external-proof-output "$short_log"
 
 python3 - "${short_image%.*}.json" <<'PY'
@@ -80,7 +80,9 @@ rm -f "$fault_output" "$fault_stage" "$fault_ack" "$fault_sidecar"
 reset_realm
 wait_for_realm_health
 cargo build --locked -p learning_client >"$fault_log" 2>&1
-WGPU_BACKEND=metal RUST_LOG=info target/debug/learning_client \
+# shellcheck source=scripts/host-platform.sh
+source "$root/scripts/host-platform.sh"
+RUST_LOG=info target/debug/learning_client \
     --persisted-movement-fault-injection-external-proof-output "$fault_output" >>"$fault_log" 2>&1 &
 client_pid=$!
 

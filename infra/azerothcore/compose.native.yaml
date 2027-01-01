@@ -1,0 +1,34 @@
+# Applied by `realm` when native-image.lock exists. Every AzerothCore service runs
+# the one locally built image, pinned by image ID; MySQL keeps its locked image.
+# The environment repeats what the upstream per-service images set.
+x-native: &native
+  image: ${MIAZCORE_NATIVE_IMAGE:?run realm build-native}
+  platform: linux/arm64
+  pull_policy: never
+
+services:
+  # The import causes about 15,000 flushes, and a native Linux disk performs each
+  # one. This database is disposable: it must survive a process restart, not a
+  # host crash, so leave its writes in the page cache.
+  database:
+    command: [mysqld, --skip-log-bin, --innodb-flush-log-at-trx-commit=2, --innodb-flush-method=nosync]
+  client-data: *native
+  db-import:
+    <<: *native
+    environment:
+      ACORE_COMPONENT: dbimport
+  fixture-provisioner:
+    <<: *native
+    environment: &worldserver-environment
+      ACORE_COMPONENT: worldserver
+      AC_DISABLE_INTERACTIVE: "1"
+      AC_CLOSE_IDLE_CONNECTIONS: "0"
+  authserver:
+    <<: *native
+    environment:
+      ACORE_COMPONENT: authserver
+      AC_DISABLE_INTERACTIVE: "1"
+      AC_CLOSE_IDLE_CONNECTIONS: "0"
+  worldserver:
+    <<: *native
+    environment: *worldserver-environment

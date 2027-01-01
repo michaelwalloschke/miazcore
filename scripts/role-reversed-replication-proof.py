@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import select
 import shutil
@@ -20,6 +21,11 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
+# The one exact-window capture backend and adapter accepted from each host.
+CAPTURE_HOSTS = {
+    "darwin": ("ScreenCaptureKit", ["scripts/macos-pair-window-capture.sh"]),
+    "linux": ("Hyprland", ["scripts/hyprland-window-capture.py", "pair"]),
+}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PROFILES = ("pair-a", "pair-b")
 TITLES = {"pair-a": "Miazcore — Diagnostic World — PAIR A", "pair-b": "Miazcore — Diagnostic World — PAIR B"}
@@ -174,7 +180,7 @@ def bind_capture(png: Path, metadata: Path, attempt_id: str, candidate_sha: str,
     except (OSError, json.JSONDecodeError) as error:
         raise ProofFailure("capture metadata is missing or malformed") from error
     capture = strict_object(value, {"schema", "backend", "windows"}, "capture metadata")
-    if capture["schema"] != "miazcore.pair-window-capture.v1" or capture["backend"] != "ScreenCaptureKit" or not isinstance(capture["windows"], list) or len(capture["windows"]) != 2:
+    if capture["schema"] != "miazcore.pair-window-capture.v1" or capture["backend"] != CAPTURE_HOSTS[sys.platform][0] or not isinstance(capture["windows"], list) or len(capture["windows"]) != 2:
         raise ProofFailure("capture metadata is not closed")
     expected = [(profile, processes[profile].pid, TITLES[profile]) for profile in PROFILES]
     records = []
@@ -192,7 +198,7 @@ def bind_capture(png: Path, metadata: Path, attempt_id: str, candidate_sha: str,
         raise ProofFailure("capture image dimensions do not match Pair windows")
     if any(process.poll() is not None for process in processes.values()):
         raise ProofFailure("capture client exited before acknowledgement")
-    atomic_json(metadata, {"schema": "miazcore.shared-host-replication-capture.v1", "attempt_id": attempt_id, "candidate_sha": candidate_sha, "backend": "ScreenCaptureKit", "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "capture_sha256": sha256(png), "dimensions": {"width": sum(record["width"] for record in capture["windows"]), "height": max(record["height"] for record in capture["windows"])}, "windows": [{key: window[key] for key in ("profile", "pid", "window_id", "title")} for window in capture["windows"]]})
+    atomic_json(metadata, {"schema": "miazcore.shared-host-replication-capture.v1", "attempt_id": attempt_id, "candidate_sha": candidate_sha, "backend": capture["backend"], "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "capture_sha256": sha256(png), "dimensions": {"width": sum(record["width"] for record in capture["windows"]), "height": max(record["height"] for record in capture["windows"])}, "windows": [{key: window[key] for key in ("profile", "pid", "window_id", "title")} for window in capture["windows"]]})
 
 
 @dataclass
@@ -383,6 +389,15 @@ def seal_attempt(directory: Path) -> None:
     os.chmod(directory, 0o500)
 
 
+def realm_image_identity() -> str:
+    """Hash the exact images `realm` runs on this host."""
+    images = [line.split("image:", 1)[1].strip() for line in (ROOT / "infra/azerothcore/compose.yaml").read_text().splitlines() if "image:" in line]
+    if not images or any("@sha256:" not in image for image in images): raise ProofFailure("locked Realm image identity is unavailable")
+    native_lock = ROOT / "infra/azerothcore/native-image.lock"
+    if (platform.system(), platform.machine()) == ("Linux", "aarch64") and native_lock.is_file(): images.append(native_lock.read_text())
+    return hashlib.sha256("\n".join(images).encode()).hexdigest()
+
+
 def versions(candidate: str, *, rust_version: str | None = None) -> dict[str, Any]:
     if rust_version is None:
         rust_result = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False)
@@ -391,10 +406,7 @@ def versions(candidate: str, *, rust_version: str | None = None) -> dict[str, An
             raise ProofFailure("Rust version collection failed")
     pair = ROOT / "infra/azerothcore/fixtures"
     fixture_digest = hashlib.sha256((sha256(pair / "reference-pair-a-character.pdump.sha256") + sha256(pair / "reference-pair-b-character.pdump.sha256")).encode()).hexdigest()
-    images = [line.split("image:", 1)[1].strip() for line in (ROOT / "infra/azerothcore/compose.yaml").read_text().splitlines() if "image:" in line]
-    if not images or any("@sha256:" not in image for image in images): raise ProofFailure("locked Realm image identity is unavailable")
-    image_identity = hashlib.sha256("\n".join(images).encode()).hexdigest()
-    return {"schema": "miazcore.shared-host-replication-versions.v1", "candidate_sha": candidate, "host": {"os": sys.platform}, "rust": rust_version, "realm": {"image_identity": image_identity, "topology": ["127.0.0.1:3724", "127.0.0.1:8085"]}, "fixtures": {"pair_digest": fixture_digest}}
+    return {"schema": "miazcore.shared-host-replication-versions.v1", "candidate_sha": candidate, "host": {"os": sys.platform}, "rust": rust_version, "realm": {"image_identity": realm_image_identity(), "topology": ["127.0.0.1:3724", "127.0.0.1:8085"]}, "fixtures": {"pair_digest": fixture_digest}}
 
 
 def main() -> int:
@@ -472,8 +484,9 @@ def main() -> int:
         review("ManualSnapReview", attempt)
         write_command(attempt, "pair-a", 3, "idle")
         wait_ack(attempt, "pair-a", 3, "idle")
-        capture = os.environ.get("MIAZCORE_ROLE_PROOF_CAPTURE", str(ROOT / "scripts/macos-pair-window-capture.sh"))
-        run_capture([capture, str(attempt_dir / "capture.png"), str(attempt_dir / "capture.json"), str(attempt.processes["pair-a"].pid), str(attempt.processes["pair-b"].pid)])
+        adapter, *mode = CAPTURE_HOSTS[sys.platform][1]
+        capture = [os.environ["MIAZCORE_ROLE_PROOF_CAPTURE"]] if "MIAZCORE_ROLE_PROOF_CAPTURE" in os.environ else [str(ROOT / adapter), *mode]
+        run_capture([*capture, str(attempt_dir / "capture.png"), str(attempt_dir / "capture.json"), str(attempt.processes["pair-a"].pid), str(attempt.processes["pair-b"].pid)])
         bind_capture(attempt_dir / "capture.png", attempt_dir / "capture.json", attempt_id, candidate, attempt.processes)
         write_command(attempt, "pair-b", 2, "request-clean-shutdown")
         wait_ack(attempt, "pair-b", 2, "request-clean-shutdown")

@@ -1,4 +1,5 @@
 .env
+native-image.lock
 secrets/*
 !secrets/.gitignore
 !secrets/README.md
