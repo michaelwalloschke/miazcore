@@ -33,7 +33,7 @@ fn collect_presentation_input(
     let right = input_axis(&keys, KeyCode::KeyD, KeyCode::KeyA);
     let forward = input_axis(&keys, KeyCode::KeyW, KeyCode::KeyS);
     let local = Vec2::new(right, forward).normalize_or_zero();
-    if view.is_live_entry() {
+    if view.mode.has_session_poses() {
         if proof_input_gate.is_some() {
             return;
         }

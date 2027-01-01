@@ -4,9 +4,9 @@ use bevy::prelude::*;
 use client_session::{ClientEventKind, ClientPhase, EntryStage};
 
 use crate::{
-    ClientScheduleSet, DiagnosticView, SessionBridge,
+    ClientScheduleSet, DiagnosticMode, DiagnosticView, SessionBridge,
     remote_avatar::{RemoteAvatarPresentation, RemoteAvatarPresentationState},
-    world::DiagnosticPresentation,
+    world::{ActiveCorrection, CorrectionTreatment, DiagnosticPresentation, visible_correction},
 };
 
 const INK: Color = Color::srgb(0.93, 0.96, 0.93);
@@ -114,7 +114,7 @@ fn setup_diagnostics(mut commands: Commands) {
         &mut commands,
         DiagnosticText::Inspector,
         "",
-        13.0,
+        12.0,
         INK,
         Node {
             position_type: PositionType::Absolute,
@@ -218,10 +218,10 @@ fn update_diagnostics(
             DiagnosticText::Header => {
                 text.0 = format!(
                     "{}  /  DIAGNOSTIC WORLD\n{}  /  REALM {}  /  BUILD {}  /  {}",
-                    if view.is_live_entry() {
-                        "REFERENCE REALM"
-                    } else {
-                        "OFFLINE"
+                    match view.mode {
+                        DiagnosticMode::LiveEntry => "REFERENCE REALM",
+                        DiagnosticMode::Offline => "OFFLINE",
+                        DiagnosticMode::VisualDiagnostics => "SCRIPTED / NO REALM CONNECTION",
                     },
                     snapshot.identity.realm_name(),
                     snapshot.identity.realm_id(),
@@ -231,13 +231,12 @@ fn update_diagnostics(
                 color.0 = INK;
             }
             DiagnosticText::Ladder => {
-                text.0 =
-                    format_session_ladder(display_phase(&snapshot.phase), view.is_live_entry());
+                text.0 = format_session_ladder(display_phase(&snapshot.phase), view.mode);
                 color.0 = MUTED;
             }
             DiagnosticText::Inspector => {
                 let counters = snapshot.queue_counters;
-                let rendered = if view.is_live_entry() {
+                let rendered = if view.mode.has_session_poses() {
                     format_pose("RENDERED POSE", presentation.rendered_pose())
                 } else {
                     format!(
@@ -251,22 +250,33 @@ fn update_diagnostics(
                 let observed = format_pose("REALM-OBSERVED POSE", snapshot.realm_observed_pose);
                 let correction = snapshot.correction_target.map_or_else(
                     || "SCRIPTED CORRECTION\nNOT ACTIVE".to_owned(),
-                    |target| format_pose("SCRIPTED CORRECTION", Some(target.pose())),
+                    |target| {
+                        let treatment = visible_correction(&presentation, snapshot)
+                            .map_or_else(String::new, format_correction_treatment);
+                        format_pose(
+                            &format!("SCRIPTED CORRECTION{treatment}"),
+                            Some(target.pose()),
+                        )
+                    },
                 );
                 let mut remote = format_remote_avatar(&remote_avatar.state);
                 if let Some(diagnostic) = remote_avatar.last_ingress_diagnostic {
                     let _ = write!(remote, "\nINGRESS {diagnostic}");
                 }
                 text.0 = format!(
-                    "IDENTITY & POSES\n\n{rendered}\n\n{anchor}\n\n{predicted}\n\n{submitted}\n\n{observed}\n\n{correction}\n\n{remote}\n\nRUN SPEED\n{}\n\nBOUNDARY\ncontrol  {:>2}/16\nevents   {:>2}/64\nintent revision  {:>3}\n\n{}",
-                    format_run_speed(snapshot.run_speed),
+                    "IDENTITY & POSES\n\n{rendered}\n\n{anchor}\n\n{predicted}\n\n{submitted}\n\n{observed}\n\n{correction}\n\n{remote}\n\nRUN SPEED\n{}\n\nBOUNDARY\ncontrol {}/16 events {}/64 intent {}\n\n{}",
+                    format_run_speed(snapshot.run_speed, view.mode),
                     counters.control_queued,
                     counters.event_queued,
                     counters.movement_revision,
-                    if view.is_live_entry() {
-                        "BOUNDED GROUND MOVEMENT\nNo realm acceptance or persistence claim"
-                    } else {
-                        "NO SOCKETS / NO PACKETS"
+                    match view.mode {
+                        DiagnosticMode::LiveEntry => {
+                            "BOUNDED GROUND MOVEMENT\nNo realm acceptance or persistence claim"
+                        }
+                        DiagnosticMode::Offline => "NO SOCKETS / NO PACKETS",
+                        DiagnosticMode::VisualDiagnostics => {
+                            "ALL POSES ARE SCRIPTED\nNO SOCKETS / NO PACKETS"
+                        }
                     },
                 );
                 color.0 = if matches!(
@@ -283,21 +293,21 @@ fn update_diagnostics(
                 color.0 = MUTED;
             }
             DiagnosticText::Acceptance => {
-                let (value, accepted) =
-                    format_acceptance(snapshot, view.is_live_entry(), feedback.0);
+                let (value, accepted) = format_acceptance(snapshot, view.mode, feedback.0);
                 text.0 = value;
                 color.0 = if accepted { LIME } else { AMBER };
             }
             DiagnosticText::Connect => {
                 let display_phase = display_phase(&snapshot.phase);
-                text.0 = format_connect_action(display_phase, view.is_live_entry(), snapshot);
-                color.0 = if view.is_live_entry()
-                    && matches!(display_phase, DisplayPhase::Offline | DisplayPhase::Failed)
-                {
-                    LIME
-                } else {
-                    MUTED
+                text.0 = format_connect_action(display_phase, view.mode, snapshot);
+                let actionable = match view.mode {
+                    DiagnosticMode::LiveEntry => {
+                        matches!(display_phase, DisplayPhase::Offline | DisplayPhase::Failed)
+                    }
+                    DiagnosticMode::Offline => false,
+                    DiagnosticMode::VisualDiagnostics => true,
                 };
+                color.0 = if actionable { LIME } else { MUTED };
             }
         }
     }
@@ -342,7 +352,7 @@ fn dispatch_connect_entry(
     mut feedback: ResMut<ConnectActionFeedback>,
 ) {
     for interaction in &interactions {
-        if *interaction != Interaction::Pressed || !view.is_live_entry() {
+        if *interaction != Interaction::Pressed || !view.mode.has_session_poses() {
             continue;
         }
         let result = match display_phase(&view.snapshot().phase) {
@@ -351,7 +361,10 @@ fn dispatch_connect_entry(
             DisplayPhase::Entering(_) | DisplayPhase::Proving => {
                 continue;
             }
-            DisplayPhase::MovementReady => session.verify_persisted_movement(),
+            DisplayPhase::MovementReady if view.is_live_entry() => {
+                session.verify_persisted_movement()
+            }
+            DisplayPhase::MovementReady => session.advance_visual_diagnostics(),
         };
         feedback.0 = result
             .err()
@@ -373,17 +386,40 @@ fn format_pose(label: &str, pose: Option<client_session::WorldPose>) -> String {
     }
 }
 
-fn format_run_speed(run_speed: Option<f32>) -> String {
-    run_speed.map_or_else(
-        || "NOT AVAILABLE / INPUT GATED".to_owned(),
-        |speed| format!("{speed:.3} m/s / realm-provided"),
+fn format_correction_treatment(correction: &ActiveCorrection) -> String {
+    let treatment = match correction.treatment {
+        CorrectionTreatment::Smooth { .. } => "SMOOTH",
+        CorrectionTreatment::Snap => "SNAP",
+    };
+    correction.delta_metres().map_or_else(
+        || format!(" / {treatment} map change"),
+        |delta| format!(" / {treatment} {delta:.2}m"),
     )
 }
 
-fn format_session_ladder(phase: DisplayPhase, live_entry: bool) -> String {
-    if !live_entry {
-        return "SESSION LADDER\n\n>  OFFLINE\n-  LOGIN\n-  REALM SELECTION\n-  WORLD AUTH\n-  CHARACTER\n-  BOOTSTRAP\n-  MOVEMENT READY\n\nOFFLINE PRESENTATION\nNetwork capability is absent."
-            .to_owned();
+fn format_run_speed(run_speed: Option<f32>, mode: DiagnosticMode) -> String {
+    let source = if mode.is_live_entry() {
+        "realm-provided"
+    } else {
+        "scripted"
+    };
+    run_speed.map_or_else(
+        || "NOT AVAILABLE / INPUT GATED".to_owned(),
+        |speed| format!("{speed:.3} m/s / {source}"),
+    )
+}
+
+fn format_session_ladder(phase: DisplayPhase, mode: DiagnosticMode) -> String {
+    match mode {
+        DiagnosticMode::LiveEntry => {}
+        DiagnosticMode::Offline => {
+            return "SESSION LADDER\n\n>  OFFLINE\n-  LOGIN\n-  REALM SELECTION\n-  WORLD AUTH\n-  CHARACTER\n-  BOOTSTRAP\n-  MOVEMENT READY\n\nOFFLINE PRESENTATION\nNetwork capability is absent."
+                .to_owned();
+        }
+        DiagnosticMode::VisualDiagnostics => {
+            return "SCRIPTED STEPS\n\n1  START\nWASD moves\n\n2  SMOOTH CORRECTION\n3m in about 300 ms\n\n3  SNAP CORRECTION\n7m at once\n\n4  VISIBLE FAILURE\nWASD does nothing\n\n5  RETRY\nback to step 1\n\nMagenta ring: target\nMagenta bar: vector\nHidden? RMB orbits"
+                .to_owned();
+        }
     }
     let active = match phase {
         DisplayPhase::Offline | DisplayPhase::Proving | DisplayPhase::Failed => 0,
@@ -422,11 +458,20 @@ fn format_session_ladder(phase: DisplayPhase, live_entry: bool) -> String {
 
 fn format_connect_action(
     phase: DisplayPhase,
-    live_entry: bool,
+    mode: DiagnosticMode,
     snapshot: &client_session::ClientSnapshot,
 ) -> String {
-    if !live_entry {
-        return "OFFLINE MODE\nNo realm connection".to_owned();
+    match mode {
+        DiagnosticMode::LiveEntry => {}
+        DiagnosticMode::Offline => return "OFFLINE MODE\nNo realm connection".to_owned(),
+        DiagnosticMode::VisualDiagnostics => {
+            return match phase {
+                DisplayPhase::Offline => "START\nSCRIPTED RUN",
+                DisplayPhase::Failed => "RETRY ENTRY\nSCRIPTED RUN",
+                _ => "NEXT\nSCRIPTED STEP",
+            }
+            .to_owned();
+        }
     }
     match phase {
         DisplayPhase::Offline => "CONNECT & ENTER\nREFERENCE REALM".to_owned(),
@@ -457,10 +502,20 @@ fn format_connect_action(
 
 fn format_acceptance(
     snapshot: &client_session::ClientSnapshot,
-    live_entry: bool,
+    mode: DiagnosticMode,
     control_feedback: Option<&str>,
 ) -> (String, bool) {
-    if !live_entry {
+    // A scripted failure deliberately falls through to the live failure text:
+    // that presentation is what the operator has to judge.
+    if mode == DiagnosticMode::VisualDiagnostics
+        && !matches!(snapshot.phase, ClientPhase::Failed(_))
+    {
+        return (
+            "VISUAL DIAGNOSTICS\n\nThe button performs one step at a time.\nA correction stays visible until you move\nor take the next step.\n\nA scripted run is not realm evidence.".to_owned(),
+            false,
+        );
+    }
+    if mode == DiagnosticMode::Offline {
         let offline = snapshot.phase == ClientPhase::Offline;
         return (
             format!(
@@ -651,7 +706,7 @@ mod tests {
             observed: Some(pose),
             tolerance_metres: 0.25,
         });
-        let (text, accepted) = format_acceptance(&snapshot, true, None);
+        let (text, accepted) = format_acceptance(&snapshot, DiagnosticMode::LiveEntry, None);
         assert!(accepted);
         assert!(text.starts_with("PASS  PERSISTED MOVEMENT PROOF"));
     }

@@ -11,7 +11,10 @@ use client_bevy::{
     LearningClientPlugin, RenderProofPlugin, SessionBridge, SharedHostProofConfig,
     SharedHostProofPlugin,
 };
-use client_session::{ClientConfig, LiveDiagnosticSession, OfflineSession};
+use client_session::{
+    ClientConfig, LiveDiagnosticSession, LoadedClientConfig, OfflineSession,
+    VisualDiagnosticsSession,
+};
 
 mod fixture_profile;
 use fixture_profile::FixtureProfile;
@@ -36,20 +39,13 @@ fn run() -> Result<(), StartupError> {
         Some(profile) => fixture_profile::configuration(&repository_root, profile)?,
         None => ClientConfig::reference_realm(&repository_root)?,
     };
-    let loaded = configuration.load()?;
-    let session = if arguments.offline
-        || arguments.proof_output.is_some()
-        || arguments.external_proof_output.is_some()
-    {
-        SessionBridge::new(OfflineSession::start(loaded)?)
-    } else if let Some(output) = &arguments.persisted_movement_fault_injection_external_proof_output
-    {
-        SessionBridge::new(LiveDiagnosticSession::start_with_proof_stage(
-            loaded,
-            output.with_extension("stage"),
+    let session = if arguments.visual_diagnostics {
+        // The scripted run never connects, so it must not need or read credentials.
+        SessionBridge::new(VisualDiagnosticsSession::start(
+            configuration.identity().clone(),
         )?)
     } else {
-        SessionBridge::new(LiveDiagnosticSession::start(loaded)?)
+        configured_session(&arguments, configuration.load()?)?
     };
 
     let mut app = App::new();
@@ -130,6 +126,29 @@ fn run() -> Result<(), StartupError> {
     Ok(())
 }
 
+fn configured_session(
+    arguments: &Arguments,
+    loaded: LoadedClientConfig,
+) -> Result<SessionBridge, StartupError> {
+    Ok(
+        if arguments.offline
+            || arguments.proof_output.is_some()
+            || arguments.external_proof_output.is_some()
+        {
+            SessionBridge::new(OfflineSession::start(loaded)?)
+        } else if let Some(output) =
+            &arguments.persisted_movement_fault_injection_external_proof_output
+        {
+            SessionBridge::new(LiveDiagnosticSession::start_with_proof_stage(
+                loaded,
+                output.with_extension("stage"),
+            )?)
+        } else {
+            SessionBridge::new(LiveDiagnosticSession::start(loaded)?)
+        },
+    )
+}
+
 #[derive(Debug, Default, Eq, PartialEq)]
 struct Arguments {
     proof_output: Option<PathBuf>,
@@ -143,6 +162,7 @@ struct Arguments {
     fixture_profile: Option<FixtureProfile>,
     shared_host_proof_dir: Option<PathBuf>,
     offline: bool,
+    visual_diagnostics: bool,
 }
 
 impl Arguments {
@@ -202,6 +222,8 @@ impl Arguments {
                     return Err(StartupError::DuplicateOfflineMode);
                 }
                 parsed.offline = true;
+            } else if argument == "--visual-diagnostics" {
+                parsed.visual_diagnostics = true;
             } else if argument == "--fixture-profile" {
                 if parsed.fixture_profile.is_some() {
                     return Err(StartupError::UnsupportedFixtureProfile);
@@ -225,21 +247,33 @@ impl Arguments {
                 return Err(StartupError::UnsupportedArgument);
             }
         }
-        if parsed.offline
-            && (parsed.live_proof_output.is_some()
-                || parsed.live_external_proof_output.is_some()
-                || parsed.live_movement_external_proof_output.is_some()
-                || parsed.persisted_movement_external_proof_output.is_some()
-                || parsed
+        parsed.reject_mode_conflicts()?;
+        Ok(parsed)
+    }
+
+    fn reject_mode_conflicts(&self) -> Result<(), StartupError> {
+        if self.offline
+            && (self.live_proof_output.is_some()
+                || self.live_external_proof_output.is_some()
+                || self.live_movement_external_proof_output.is_some()
+                || self.persisted_movement_external_proof_output.is_some()
+                || self
                     .persisted_movement_fault_injection_external_proof_output
                     .is_some()
-                || parsed
+                || self
                     .persisted_movement_short_negative_external_proof_output
                     .is_some())
         {
             return Err(StartupError::OfflineLiveConflict);
         }
-        Ok(parsed)
+        let only_visual_diagnostics = Self {
+            visual_diagnostics: true,
+            ..Self::default()
+        };
+        if self.visual_diagnostics && *self != only_visual_diagnostics {
+            return Err(StartupError::VisualDiagnosticsConflict);
+        }
+        Ok(())
     }
 }
 
@@ -250,6 +284,7 @@ enum StartupError {
     DuplicateProofOutput,
     DuplicateOfflineMode,
     OfflineLiveConflict,
+    VisualDiagnosticsConflict,
     UnsupportedFixtureProfile,
     MissingSharedHostProofDirectory,
     DuplicateSharedHostProofDirectory,
@@ -276,6 +311,9 @@ impl fmt::Display for StartupError {
             }
             Self::OfflineLiveConflict => {
                 formatter.write_str("--offline cannot be combined with a live render proof")
+            }
+            Self::VisualDiagnosticsConflict => {
+                formatter.write_str("--visual-diagnostics cannot be combined with another option")
             }
             Self::UnsupportedFixtureProfile => formatter.write_str("unsupported fixture profile"),
             Self::MissingSharedHostProofDirectory => {
@@ -450,6 +488,23 @@ mod tests {
             Arguments::parse([OsString::from("--password")]),
             Err(StartupError::UnsupportedArgument)
         ));
+    }
+
+    #[test]
+    fn visual_diagnostics_cannot_be_combined_with_another_mode() {
+        let flag = || OsString::from("--visual-diagnostics");
+        assert!(Arguments::parse([flag()]).unwrap().visual_diagnostics);
+        for other in [
+            vec!["--offline"],
+            vec!["--live-proof-output", "artifacts/live.png"],
+            vec!["--fixture-profile", "pair-a"],
+        ] {
+            let arguments = std::iter::once(flag()).chain(other.into_iter().map(OsString::from));
+            assert!(matches!(
+                Arguments::parse(arguments),
+                Err(StartupError::VisualDiagnosticsConflict)
+            ));
+        }
     }
 
     #[test]

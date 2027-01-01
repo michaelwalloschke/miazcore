@@ -90,6 +90,27 @@ cargo run --locked -p learning_client -- --offline
 
 Use camera-relative `WASD` for display-only movement inside the five-metre offline display guide, right-mouse drag or the arrow keys to orbit, and the mouse wheel or `Q`/`E` to zoom. The client remains visibly `Offline`; its display placeholder moves while Submitted Pose and Realm-observed Pose remain unavailable and their markers stay hidden.
 
+Launch the scripted visual diagnostics:
+
+```sh
+cargo run --locked -p learning_client -- --visual-diagnostics
+```
+
+This mode opens no sockets and reads no credentials. Use it for the
+`correction_and_visible_failure_presentation` check of the manual macOS gate.
+The button performs one step at a time:
+
+1. Start: `WASD` moves the placeholder.
+2. Smooth correction: the placeholder glides 3 m in about 300 ms.
+3. Snap correction: the placeholder jumps 7 m at once.
+4. Visible failure: the failure and its recovery action appear, and `WASD` does nothing.
+5. Retry: the run returns to step 1.
+
+A magenta ring marks the Correction Target. A magenta bar shows the correction
+vector. Both stay visible until you move or take the next step. If the
+placeholder hides the bar, orbit the camera. All poses are
+scripted, so a run is not evidence about the Reference Realm.
+
 Run the complete routine code/platform gate:
 
 ```sh

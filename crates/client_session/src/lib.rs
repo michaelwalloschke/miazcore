@@ -11,6 +11,7 @@ mod movement_ready;
 mod offline;
 mod realm;
 mod runtime;
+mod visual_diagnostics;
 
 #[cfg(test)]
 mod replication_harness;
@@ -32,6 +33,7 @@ pub use config::{
 pub use movement_ready::{LiveDiagnosticSession, MovementReadyEvidence, MovementReadySession};
 pub use offline::OfflineSession;
 pub use realm::{RealmDiscoveryEvidence, RealmDiscoverySession};
+pub use visual_diagnostics::VisualDiagnosticsSession;
 
 /// Lossless semantic control operations wait in a bounded FIFO of this size.
 pub const CONTROL_CAPACITY: usize = 16;

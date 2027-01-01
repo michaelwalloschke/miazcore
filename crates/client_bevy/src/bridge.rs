@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use bevy::prelude::*;
 use client_session::{
     BoundaryError, ClientEvent, ClientEventKind, ClientSnapshot, ControlCommand,
-    LiveDiagnosticSession, MovementIntent, OfflineSession,
+    LiveDiagnosticSession, MovementIntent, OfflineSession, VisualDiagnosticsSession,
 };
 
 use crate::ClientScheduleSet;
@@ -38,12 +38,20 @@ pub trait DiagnosticSession: Send + Sync + 'static {
 pub enum DiagnosticMode {
     Offline,
     LiveEntry,
+    /// Scripted corrections and failure without a realm connection.
+    VisualDiagnostics,
 }
 
 impl DiagnosticMode {
     #[must_use]
     pub const fn is_live_entry(self) -> bool {
         matches!(self, Self::LiveEntry)
+    }
+
+    /// Whether the session, rather than the display, owns poses and movement.
+    #[must_use]
+    pub const fn has_session_poses(self) -> bool {
+        matches!(self, Self::LiveEntry | Self::VisualDiagnostics)
     }
 }
 
@@ -88,6 +96,28 @@ impl DiagnosticSession for LiveDiagnosticSession {
 
     fn diagnostic_mode(&self) -> DiagnosticMode {
         DiagnosticMode::LiveEntry
+    }
+}
+
+impl DiagnosticSession for VisualDiagnosticsSession {
+    fn snapshot(&self) -> ClientSnapshot {
+        self.snapshot()
+    }
+
+    fn drain_events(&self) -> Vec<ClientEvent> {
+        self.drain_events()
+    }
+
+    fn send_control(&self, command: ControlCommand) -> Result<(), BoundaryError> {
+        self.send_control(command)
+    }
+
+    fn publish_movement_intent(&self, intent: MovementIntent) -> Result<(), BoundaryError> {
+        VisualDiagnosticsSession::publish_movement_intent(self, intent)
+    }
+
+    fn diagnostic_mode(&self) -> DiagnosticMode {
+        DiagnosticMode::VisualDiagnostics
     }
 }
 
@@ -164,6 +194,16 @@ impl SessionBridge {
             .send_control(ControlCommand::ScriptedMovementProofStart)
     }
 
+    /// Perform the next step of the scripted visual-diagnostics run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the worker cannot accept the semantic command.
+    pub fn advance_visual_diagnostics(&self) -> Result<(), BoundaryError> {
+        self.session
+            .send_control(ControlCommand::AdvanceVisualDiagnostics)
+    }
+
     /// Publish replaceable camera-relative movement intent through the session
     /// boundary.  Protocol serialization remains worker-owned.
     ///
@@ -188,6 +228,7 @@ impl DiagnosticView {
         &self.snapshot
     }
 
+    #[must_use]
     pub fn recent_events(&self) -> impl DoubleEndedIterator<Item = &ClientEvent> {
         self.recent_events.iter()
     }

@@ -403,7 +403,6 @@ impl WorkerBoundary {
     /// Publish a scripted correction target without mutating realm-observed
     /// truth.  The retained wire protocol deliberately has no correction
     /// decoder in this slice.
-    #[allow(dead_code)] // exercised by the internal scripted-correction test boundary
     pub(crate) fn scripted_correction_target(&mut self, target: CorrectionTarget) -> bool {
         {
             let mut current = self.snapshot.write().expect("client snapshot poisoned");
@@ -413,6 +412,15 @@ impl WorkerBoundary {
                 .fetch_add(1, Ordering::AcqRel);
         }
         self.publish(ClientEventKind::ScriptedCorrection { target })
+    }
+
+    pub(crate) fn clear_correction_target(&mut self) {
+        let mut current = self.snapshot.write().expect("client snapshot poisoned");
+        if current.correction_target.take().is_some() {
+            self.counters
+                .snapshot_revision
+                .fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     pub(crate) fn reset_for_retry(&mut self) {

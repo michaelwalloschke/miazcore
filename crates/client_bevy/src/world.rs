@@ -10,9 +10,54 @@ use crate::{
 
 const CYAN: Color = Color::srgb(0.41, 0.85, 0.86);
 const AMBER: Color = Color::srgb(0.94, 0.74, 0.41);
+const MAGENTA: Color = Color::srgb(0.94, 0.49, 0.78);
 const PARKED_MARKER_HEIGHT: f32 = -1_000.0;
 const CORRECTION_SNAP_DISTANCE_METRES: f32 = 5.0;
+const CORRECTION_INTERPOLATION_SECONDS: f32 = 0.3;
 const RENDER_RECONCILIATION_METRES_PER_SECOND: f32 = 8.0;
+
+/// How the Rendered Pose reaches a pose that overrides local prediction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CorrectionTreatment {
+    Smooth { elapsed_seconds: f32 },
+    Snap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ActiveCorrection {
+    /// Rendered Pose when the correction arrived.
+    origin: client_session::WorldPose,
+    target: client_session::WorldPose,
+    pub(crate) treatment: CorrectionTreatment,
+}
+
+impl ActiveCorrection {
+    fn new(
+        origin: client_session::WorldPose,
+        predicted: client_session::WorldPose,
+        target: client_session::WorldPose,
+    ) -> Self {
+        let snaps = target.map_id != predicted.map_id
+            || planar_distance(predicted, target) >= CORRECTION_SNAP_DISTANCE_METRES;
+        Self {
+            origin,
+            target,
+            treatment: if snaps {
+                CorrectionTreatment::Snap
+            } else {
+                CorrectionTreatment::Smooth {
+                    elapsed_seconds: 0.0,
+                }
+            },
+        }
+    }
+
+    /// Distance between the two poses, or `None` across a map change.
+    pub(crate) fn delta_metres(&self) -> Option<f32> {
+        (self.origin.map_id == self.target.map_id)
+            .then(|| planar_distance(self.origin, self.target))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
 pub struct DiagnosticPresentation {
@@ -20,6 +65,7 @@ pub struct DiagnosticPresentation {
     pub heading: f32,
     pub(crate) entry_anchor: Option<client_session::WorldPose>,
     pub(crate) rendered_pose: Option<client_session::WorldPose>,
+    pub(crate) correction: Option<ActiveCorrection>,
 }
 
 pub(crate) fn offline_planar_to_scene(planar: Vec2, height: f32) -> Vec3 {
@@ -43,8 +89,11 @@ fn parked_marker_translation() -> Vec3 {
     Vec3::new(0.0, PARKED_MARKER_HEIGHT, 0.0)
 }
 
-fn rendered_avatar_translation(presentation: &DiagnosticPresentation, live_entry: bool) -> Vec3 {
-    if live_entry && presentation.entry_anchor.is_none() {
+fn rendered_avatar_translation(
+    presentation: &DiagnosticPresentation,
+    has_session_poses: bool,
+) -> Vec3 {
+    if has_session_poses && presentation.entry_anchor.is_none() {
         parked_marker_translation()
     } else {
         offline_planar_to_scene(presentation.rendered_planar, 0.74)
@@ -57,13 +106,14 @@ impl DiagnosticPresentation {
         self.heading = 2.16;
         self.entry_anchor = None;
         self.rendered_pose = None;
+        self.correction = None;
     }
 
     pub(crate) fn rendered_pose(&self) -> Option<client_session::WorldPose> {
         self.rendered_pose
     }
 
-    fn project_live_presentation(
+    fn project_session_presentation(
         &mut self,
         snapshot: &client_session::ClientSnapshot,
         delta_seconds: f32,
@@ -78,48 +128,66 @@ impl DiagnosticPresentation {
             self.heading = anchor.orientation;
         }
         let predicted = snapshot.predicted_pose.unwrap_or(anchor);
-        let reconnect_observation = snapshot.movement_proof.and_then(|proof| proof.observed);
-        let target = reconnect_observation
+        let current = self.rendered_pose.unwrap_or(anchor);
+        let correction_target = snapshot
+            .movement_proof
+            .and_then(|proof| proof.observed)
             .or_else(|| {
                 snapshot
                     .correction_target
                     .map(client_session::CorrectionTarget::pose)
-            })
-            .unwrap_or(predicted);
-        let current = self.rendered_pose.unwrap_or(anchor);
-        if (snapshot.correction_target.is_some() || reconnect_observation.is_some())
-            && target.map_id != predicted.map_id
-        {
-            self.rendered_pose = Some(target);
-            self.rendered_planar = Vec2::ZERO;
-            self.heading = target.orientation;
+            });
+        if let Some(target) = correction_target {
+            self.advance_correction(anchor, current, predicted, target, delta_seconds);
             return;
         }
-        if target.map_id != anchor.map_id {
+        self.correction = None;
+        if predicted.map_id != anchor.map_id {
             return;
         }
-        let correction_requires_snap = (snapshot.correction_target.is_some()
-            || reconnect_observation.is_some())
-            && planar_distance(predicted, target) >= CORRECTION_SNAP_DISTANCE_METRES;
-        if correction_requires_snap {
-            self.apply_rendered_pose(anchor, target);
-            return;
-        }
-        let distance = planar_distance(current, target);
+        let distance = planar_distance(current, predicted);
         let step = (RENDER_RECONCILIATION_METRES_PER_SECOND * delta_seconds).max(0.0);
         let blend = if distance <= f32::EPSILON {
             1.0
         } else {
             (step / distance).min(1.0)
         };
-        let rendered = client_session::WorldPose {
-            map_id: target.map_id,
-            east: current.east + (target.east - current.east) * blend,
-            north: current.north + (target.north - current.north) * blend,
-            elevation: anchor.elevation,
-            orientation: current.orientation + (target.orientation - current.orientation) * blend,
+        self.apply_rendered_pose(anchor, blend_pose(anchor, current, predicted, blend));
+    }
+
+    fn advance_correction(
+        &mut self,
+        anchor: client_session::WorldPose,
+        current: client_session::WorldPose,
+        predicted: client_session::WorldPose,
+        target: client_session::WorldPose,
+        delta_seconds: f32,
+    ) {
+        let mut correction = self
+            .correction
+            .filter(|active| active.target == target)
+            .unwrap_or_else(|| ActiveCorrection::new(current, predicted, target));
+        let rendered = match &mut correction.treatment {
+            CorrectionTreatment::Snap => target,
+            CorrectionTreatment::Smooth { elapsed_seconds } => {
+                *elapsed_seconds =
+                    (*elapsed_seconds + delta_seconds).min(CORRECTION_INTERPOLATION_SECONDS);
+                blend_pose(
+                    anchor,
+                    correction.origin,
+                    target,
+                    *elapsed_seconds / CORRECTION_INTERPOLATION_SECONDS,
+                )
+            }
         };
-        self.apply_rendered_pose(anchor, rendered);
+        self.correction = Some(correction);
+        if target.map_id == anchor.map_id {
+            self.apply_rendered_pose(anchor, rendered);
+        } else {
+            self.rendered_pose = Some(target);
+            self.rendered_planar = Vec2::ZERO;
+            self.heading = target.orientation;
+        }
     }
 
     fn apply_rendered_pose(
@@ -132,6 +200,34 @@ impl DiagnosticPresentation {
             Vec2::new(rendered.east - anchor.east, rendered.north - anchor.north);
         self.heading = rendered.orientation;
     }
+}
+
+fn blend_pose(
+    anchor: client_session::WorldPose,
+    from: client_session::WorldPose,
+    to: client_session::WorldPose,
+    blend: f32,
+) -> client_session::WorldPose {
+    client_session::WorldPose {
+        map_id: to.map_id,
+        east: from.east + (to.east - from.east) * blend,
+        north: from.north + (to.north - from.north) * blend,
+        elevation: anchor.elevation,
+        orientation: from.orientation + (to.orientation - from.orientation) * blend,
+    }
+}
+
+/// A scripted correction or a reconnect that disagrees with the submitted
+/// stop. A reconnect within tolerance is a passed proof, not a correction.
+pub(crate) fn visible_correction<'a>(
+    presentation: &'a DiagnosticPresentation,
+    snapshot: &client_session::ClientSnapshot,
+) -> Option<&'a ActiveCorrection> {
+    presentation.correction.as_ref().filter(|_| {
+        !snapshot
+            .movement_proof
+            .is_some_and(client_session::MovementProofEvidence::passed)
+    })
 }
 
 fn planar_distance(left: client_session::WorldPose, right: client_session::WorldPose) -> f32 {
@@ -149,6 +245,12 @@ struct RealmObservedMarker;
 
 #[derive(Component)]
 struct EntryAnchorMarker;
+
+#[derive(Component)]
+struct CorrectionTargetMarker;
+
+#[derive(Component)]
+struct CorrectionVectorMarker;
 
 #[derive(Component)]
 struct RemoteAvatarRoot(client_session::RemoteAvatarId);
@@ -170,6 +272,7 @@ impl Plugin for DiagnosticWorldPlugin {
                 (
                     project_authoritative_entry,
                     project_pose_markers,
+                    project_correction_markers,
                     project_remote_avatar_marker.after(crate::remote_avatar::project_remote_avatar),
                 )
                     .chain()
@@ -380,6 +483,26 @@ fn setup_diagnostic_world(
         Transform::from_translation(parked_marker_translation()),
     ));
 
+    let correction_material = materials.add(StandardMaterial {
+        base_color: MAGENTA,
+        emissive: LinearRgba::new(0.60, 0.08, 0.36, 1.0),
+        ..default()
+    });
+    commands.spawn((
+        Name::new("Correction Target marker"),
+        CorrectionTargetMarker,
+        Mesh3d(meshes.add(Torus::new(0.60, 0.72))),
+        MeshMaterial3d(correction_material.clone()),
+        Transform::from_translation(parked_marker_translation()),
+    ));
+    commands.spawn((
+        Name::new("Correction vector"),
+        CorrectionVectorMarker,
+        Mesh3d(meshes.add(Cuboid::new(0.09, 0.05, 1.0))),
+        MeshMaterial3d(correction_material),
+        Transform::from_translation(parked_marker_translation()),
+    ));
+
     commands.spawn((
         DirectionalLight {
             illuminance: 8_500.0,
@@ -396,9 +519,51 @@ fn project_authoritative_entry(
     mut presentation: ResMut<DiagnosticPresentation>,
     time: Res<Time>,
 ) {
-    if view.is_live_entry() {
-        presentation.project_live_presentation(view.snapshot(), time.delta_secs());
+    if view.mode.has_session_poses() {
+        presentation.project_session_presentation(view.snapshot(), time.delta_secs());
     }
+}
+
+fn project_correction_markers(
+    presentation: Res<DiagnosticPresentation>,
+    view: Res<DiagnosticView>,
+    mut target_marker: Single<
+        &mut Transform,
+        (
+            With<CorrectionTargetMarker>,
+            Without<CorrectionVectorMarker>,
+        ),
+    >,
+    mut vector_marker: Single<&mut Transform, With<CorrectionVectorMarker>>,
+) {
+    let ends = presentation
+        .entry_anchor
+        .zip(visible_correction(&presentation, view.snapshot()))
+        .and_then(|(anchor, correction)| {
+            world_pose_to_scene(anchor, correction.origin, 0.10).zip(world_pose_to_scene(
+                anchor,
+                correction.target,
+                0.10,
+            ))
+        });
+    let Some((origin, target)) = ends else {
+        target_marker.translation = parked_marker_translation();
+        vector_marker.translation = parked_marker_translation();
+        return;
+    };
+    target_marker.translation = target;
+    **vector_marker = correction_vector_transform(origin, target);
+}
+
+/// Stretch the unit-length vector mesh, which points along Z, between two points.
+fn correction_vector_transform(origin: Vec3, target: Vec3) -> Transform {
+    let offset = target - origin;
+    Transform::from_translation(origin.midpoint(target))
+        .with_rotation(Quat::from_rotation_arc(
+            Vec3::Z,
+            offset.normalize_or(Vec3::Z),
+        ))
+        .with_scale(Vec3::new(1.0, 1.0, offset.length()))
 }
 
 #[allow(clippy::type_complexity)]
@@ -434,8 +599,9 @@ fn project_pose_markers(
     >,
     mut entry_anchor: Query<&mut Transform, With<EntryAnchorMarker>>,
 ) {
-    avatar.translation = rendered_avatar_translation(&presentation, view.is_live_entry());
-    if !(view.is_live_entry() && presentation.entry_anchor.is_none()) {
+    let has_session_poses = view.mode.has_session_poses();
+    avatar.translation = rendered_avatar_translation(&presentation, has_session_poses);
+    if !(has_session_poses && presentation.entry_anchor.is_none()) {
         avatar.rotation = Quat::from_rotation_y(presentation.heading);
     }
 
@@ -472,7 +638,8 @@ mod tests {
     };
 
     use super::{
-        DiagnosticPresentation, PARKED_MARKER_HEIGHT, rendered_avatar_translation,
+        CorrectionTreatment, DiagnosticPresentation, PARKED_MARKER_HEIGHT,
+        correction_vector_transform, rendered_avatar_translation, visible_correction,
         world_pose_to_scene,
     };
 
@@ -527,22 +694,97 @@ mod tests {
             ..anchor
         }));
         let mut presentation = DiagnosticPresentation::default();
-        presentation.project_live_presentation(&snapshot, 0.25);
-        assert_eq!(
-            presentation.rendered_pose.unwrap().east.to_bits(),
-            2.0_f32.to_bits()
-        );
+        presentation.project_session_presentation(&snapshot, 0.15);
+        assert!((presentation.rendered_pose.unwrap().east - 2.0).abs() < 0.001);
+        presentation.project_session_presentation(&snapshot, 0.15);
+        assert!((presentation.rendered_pose.unwrap().east - 4.0).abs() < 0.001);
 
         snapshot.correction_target = Some(CorrectionTarget::scripted(WorldPose {
             east: 7.0,
             ..anchor
         }));
-        presentation.project_live_presentation(&snapshot, 0.01);
+        presentation.project_session_presentation(&snapshot, 0.01);
         assert_eq!(
             presentation.rendered_pose.unwrap().east.to_bits(),
             7.0_f32.to_bits()
         );
         assert_eq!(snapshot.realm_observed_pose, None);
+    }
+
+    #[test]
+    fn smooth_correction_takes_the_same_time_at_any_distance() {
+        for distance in [0.5, 2.5, 4.9] {
+            let anchor = WorldPose::origin(0);
+            let identity = SanitizedIdentity::new(1, "Realm", "Character", 12_340).unwrap();
+            let mut snapshot = ClientSnapshot::offline(identity);
+            snapshot.entry_anchor = Some(anchor);
+            snapshot.correction_target = Some(CorrectionTarget::scripted(WorldPose {
+                east: distance,
+                ..anchor
+            }));
+            let mut presentation = DiagnosticPresentation::default();
+            presentation.project_session_presentation(&snapshot, 0.27);
+            assert!(presentation.rendered_pose.unwrap().east < distance);
+            presentation.project_session_presentation(&snapshot, 0.03);
+            assert!((presentation.rendered_pose.unwrap().east - distance).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn correction_stays_visible_after_arrival_until_it_is_cleared() {
+        let anchor = WorldPose::origin(0);
+        let identity = SanitizedIdentity::new(1, "Realm", "Character", 12_340).unwrap();
+        let mut snapshot = ClientSnapshot::offline(identity);
+        snapshot.entry_anchor = Some(anchor);
+        snapshot.correction_target = Some(CorrectionTarget::scripted(WorldPose {
+            north: 3.0,
+            ..anchor
+        }));
+        let mut presentation = DiagnosticPresentation::default();
+        presentation.project_session_presentation(&snapshot, 1.0);
+        let correction = visible_correction(&presentation, &snapshot).unwrap();
+        assert_eq!(correction.delta_metres(), Some(3.0));
+        assert!(matches!(
+            correction.treatment,
+            CorrectionTreatment::Smooth { .. }
+        ));
+
+        snapshot.correction_target = None;
+        presentation.project_session_presentation(&snapshot, 0.01);
+        assert_eq!(visible_correction(&presentation, &snapshot), None);
+    }
+
+    #[test]
+    fn only_a_disagreeing_reconnect_is_shown_as_a_correction() {
+        for (east, shown) in [(0.1, false), (1.0, true)] {
+            let anchor = WorldPose::origin(0);
+            let identity = SanitizedIdentity::new(1, "Realm", "Character", 12_340).unwrap();
+            let mut snapshot = ClientSnapshot::offline(identity);
+            snapshot.entry_anchor = Some(anchor);
+            snapshot.predicted_pose = Some(anchor);
+            snapshot.movement_proof = Some(MovementProofEvidence {
+                expected: anchor,
+                observed: Some(WorldPose { east, ..anchor }),
+                tolerance_metres: 0.25,
+            });
+            let mut presentation = DiagnosticPresentation::default();
+            presentation.project_session_presentation(&snapshot, 0.01);
+            assert_eq!(
+                visible_correction(&presentation, &snapshot).is_some(),
+                shown
+            );
+        }
+    }
+
+    #[test]
+    fn correction_vector_spans_origin_to_target_in_every_direction() {
+        let origin = Vec3::new(1.0, 0.1, 2.0);
+        for offset in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+            let target = origin + offset * 3.0;
+            let vector = correction_vector_transform(origin, target);
+            assert!(vector.transform_point(Vec3::Z * -0.5).distance(origin) < 0.001);
+            assert!(vector.transform_point(Vec3::Z * 0.5).distance(target) < 0.001);
+        }
     }
 
     #[test]
@@ -566,7 +808,7 @@ mod tests {
         snapshot.realm_observed_pose = Some(anchor);
         snapshot.correction_target = Some(CorrectionTarget::scripted(target));
         let mut presentation = DiagnosticPresentation::default();
-        presentation.project_live_presentation(&snapshot, 0.01);
+        presentation.project_session_presentation(&snapshot, 0.01);
         assert_eq!(presentation.rendered_pose, Some(target));
         assert_eq!(presentation.rendered_planar, bevy::prelude::Vec2::ZERO);
         assert_eq!(snapshot.realm_observed_pose, Some(anchor));
@@ -591,7 +833,7 @@ mod tests {
         });
 
         let mut presentation = DiagnosticPresentation::default();
-        presentation.project_live_presentation(&snapshot, 0.01);
+        presentation.project_session_presentation(&snapshot, 0.01);
         assert_eq!(presentation.rendered_pose, Some(reconnect));
     }
 }

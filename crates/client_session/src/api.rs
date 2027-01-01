@@ -346,6 +346,7 @@ pub enum CommandKind {
     StartEntry,
     BeginMovementProof,
     MovementTransition,
+    AdvanceVisualDiagnostics,
     Disconnect,
     RetryEntry,
 }
@@ -359,6 +360,8 @@ pub enum ControlCommand {
     MovementTransition {
         engaged: bool,
     },
+    /// Perform the next step of the scripted, network-free diagnostics run.
+    AdvanceVisualDiagnostics,
     Disconnect,
     /// Saving logout without a persistence comparison or reconnect.
     CleanLogout,
@@ -374,6 +377,7 @@ impl ControlCommand {
             Self::ScriptedMovementProofStart | Self::MovementTransition { .. } => {
                 CommandKind::MovementTransition
             }
+            Self::AdvanceVisualDiagnostics => CommandKind::AdvanceVisualDiagnostics,
             Self::Disconnect | Self::CleanLogout => CommandKind::Disconnect,
             Self::RetryEntry => CommandKind::RetryEntry,
         }

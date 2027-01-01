@@ -756,8 +756,7 @@ mod tests {
             &DiagnosticPresentation {
                 rendered_planar: bevy::prelude::Vec2::new(2.4, -1.6),
                 heading: 2.16,
-                entry_anchor: None,
-                rendered_pose: None,
+                ..DiagnosticPresentation::default()
             },
             RenderProofMode::Offline,
         );
@@ -800,10 +799,9 @@ mod tests {
         let sidecar = proof_sidecar(
             &view,
             &DiagnosticPresentation {
-                rendered_planar: bevy::prelude::Vec2::ZERO,
-                heading: 0.0,
                 entry_anchor: Some(anchor),
                 rendered_pose: Some(anchor),
+                ..DiagnosticPresentation::default()
             },
             RenderProofMode::LiveEntry,
         );
